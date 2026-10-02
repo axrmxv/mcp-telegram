@@ -1,14 +1,10 @@
-.git
-.venv
-.env
-.env.*
-secrets
-.local
-data
-**/__pycache__
-**/*.egg-info
-.pytest_cache
-.ruff_cache
-.mypy_cache
-tests
-docs
+# Explicit build context: credentials, journals and local caches never enter it.
+*
+!go.mod
+!go.sum
+!cmd/
+!cmd/**
+!internal/
+!internal/**
+internal/**/*_test.go
+internal/**/testdata/

@@ -1,7 +1,7 @@
 # mcp-telegram
 
 Небольшой мост: **готовый дайджест ChatGPT → MCP → Telegram-канал**.
-Python 3.12+, официальный MCP Python SDK, Pydantic, httpx, SQLite.
+Go 1.26+, официальный MCP Go SDK, `net/http`, SQLite. HTTPS — отдельный Caddy.
 Нет LLM API, чтения истории ChatGPT, генерации новостей или серверного расписания.
 
 **Статус: локальный прототип для проверки совместимости.** Автоматическая публикация из
@@ -11,16 +11,19 @@ ChatGPT Pro не подтверждена. На 01.10.2026 официальны�
 
 ## Быстрый локальный запуск
 
-PowerShell, из каталога проекта:
+При установленном Go 1.26+ из каталога проекта:
 
 ```powershell
-python -m venv .venv
-.venv/Scripts/python -m pip install -c constraints.txt -e '.[dev]'
-.venv/Scripts/python -m pytest -q
-.venv/Scripts/ruff check src tests
-.venv/Scripts/ruff format --check src tests
-.venv/Scripts/mypy src
+go mod download
+go vet ./...
+go test -race -timeout=2m ./...
+go build -o bin/mcp-telegram.exe ./cmd/mcp-telegram
 ```
+
+Для `-race` локально нужен поддерживаемый C toolchain. На Windows без Go/C toolchain
+проверки выполняются в официальном Linux-образе Go: `./scripts/check.ps1` (нужен Docker).
+Скрипт проверяет gofmt, контрольные суммы модулей, `go vet` и тесты с race detector.
+На Linux имя выходного бинарника можно задать `bin/mcp-telegram`.
 
 Тесты автономны, не требуют секретов, не обращаются к Telegram/IdP.
 Для запуска сервиса:
@@ -28,18 +31,55 @@ python -m venv .venv
 ```powershell
 Copy-Item .env.example .env
 # Отредактируйте .env в локальном редакторе.
-.venv/Scripts/mcp-telegram
+./bin/mcp-telegram.exe
 ```
 
 Заполните все placeholders: токен бота, числовой ID **тестового** канала, будущий HTTPS-origin,
 параметры OAuth-провайдера и свой `sub`. Добавьте бота администратором тестового канала
 с правом публиковать сообщения. Отсутствующая/невалидная конфигурация останавливает запуск.
-На Linux используйте `.venv/bin/` вместо `.venv/Scripts/`.
+Альтернатива без локального Go: `docker compose up -d --build bridge`.
+Зависимости фиксируются в `go.mod`/`go.sum`; для запуска и проверок используется Go.
 
 Сервис слушает порт 8000. В Compose он доступен только через `127.0.0.1:8000` хоста.
 `GET /healthz` возвращает только состояние процесса/БД; это не проверка Telegram или OAuth.
 `/mcp` защищён OAuth на всех вызовах, включая `tools/list` и чтение статуса.
 Без access token ожидается **401**, а не открытая публикация.
+
+## Структура проекта
+
+```text
+cmd/mcp-telegram/       точка входа и обработка сигналов ОС
+internal/app/          сборка компонентов, CLI и завершение процесса
+internal/config/       загрузка и проверка окружения
+internal/publication/  правила публикации, форматирование и доставка
+internal/sqlitejournal/ SQLite, журнал, блокировка и восстановление
+internal/telegram/     клиент Telegram Bot API
+internal/mcpserver/    MCP, OAuth и HTTP-ограничения
+docs/                  подключение, развёртывание и восстановление
+scripts/               локальные проверки разработки
+```
+
+Тесты лежат рядом с кодом; SQL-фикстура — в `internal/sqlitejournal/testdata/`.
+`publication` зависит только от стандартной библиотеки. Остальные пакеты подключаются
+в `app` через небольшие интерфейсы; HTTP-слой не выполняет SQL и не предоставляет
+операторские команды восстановления. Подробнее — в [архитектуре](docs/architecture.md).
+
+## HTTPS через Caddy
+
+Caddy бесплатен: [Apache 2.0](https://github.com/caddyserver/caddy/blob/master/LICENSE).
+Платная лицензия не нужна; VPS и домен оплачиваются отдельно. Caddy не требует Go от
+приложения — язык сервиса выбран по решению владельца проекта.
+
+В `.env` задайте `MCP_DOMAIN=ваш-домен` и `PUBLIC_BASE_URL=https://ваш-домен`.
+После настройки DNS, OAuth и тестового канала на VPS:
+
+```sh
+docker compose --profile https up -d --build
+```
+
+Профиль `https` добавляет Caddy, порты 80/443 и постоянное хранилище сертификатов.
+Токен Telegram не передаётся контейнеру Caddy. Полная [инструкция VPS](docs/deploy.md)
+описывает DNS, firewall, секреты и вариант с существующим reverse proxy.
 
 ## Контракт
 

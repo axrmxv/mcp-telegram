@@ -2,7 +2,12 @@
 # Replace this host; it must match PUBLIC_BASE_URL. Caddy manages HTTPS.
 mcp.example.com {
     request_body {
-        max_size 256KB
+        max_size 262144
     }
-    reverse_proxy 127.0.0.1:8000
+    reverse_proxy 127.0.0.1:8000 {
+        flush_interval -1
+        transport http {
+            response_header_timeout 180s
+        }
+    }
 }

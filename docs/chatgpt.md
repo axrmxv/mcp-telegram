@@ -79,7 +79,7 @@ Refresh и отзыв grant выполняет IdP/ChatGPT. Сервис про�
 publication_id: compatibility:2026-10-01:manual
 publication_date: 2026-10-01
 text: Проверка моста ChatGPT → Telegram.
-Источник: https://www.python.org/
+Источник: https://go.dev/
 ```
 
 Запросите статус, сопоставьте message ID с фактическим сообщением в тестовом канале.

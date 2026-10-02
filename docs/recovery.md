@@ -14,6 +14,7 @@
    оставьте `unknown`; автоматического безопасного доказательства здесь нет.
 
 Offline-команды работают под тем же OS lock и отказывают, пока сервер использует БД.
+Аргументы и `--confirmed` проверяются до открытия БД: ошибочная команда не меняет журнал.
 При открытии БД они сначала фиксируют прерывание прошлого процесса: оставшийся `sending`
 переводится в `unknown`, активный выпуск останавливается. Поэтому даже offline `status`
 может записать событие восстановления. MCP `get_publication_status` только читает журнал.
@@ -22,17 +23,17 @@ Offline-команды работают под тем же OS lock и отказ
 
 ```sh
 docker compose stop bridge
-docker compose run --rm --no-deps bridge mcp-telegram-admin status ID
-docker compose run --rm --no-deps bridge mcp-telegram-admin show-part ID --part 2
+docker compose run --rm --no-deps bridge admin status ID
+docker compose run --rm --no-deps bridge admin show-part ID --part 2
 ```
 
 Выберите **только один** вариант для неизвестной части:
 
 ```sh
 # Часть найдена в канале; это НЕ отправляет сообщение:
-docker compose run --rm --no-deps bridge mcp-telegram-admin mark-sent ID --part 2 --message-id 123 --confirmed
+docker compose run --rm --no-deps bridge admin mark-sent ID --part 2 --message-id 123 --confirmed
 # ЛИБО отсутствие вручную подтверждено; это только разрешает будущую отправку:
-docker compose run --rm --no-deps bridge mcp-telegram-admin mark-absent ID --part 2 --confirmed
+docker compose run --rm --no-deps bridge admin mark-absent ID --part 2 --confirmed
 ```
 
 При `partial` с явным 4xx/исчерпанным 429 сначала исправьте причину (права бота,
@@ -41,14 +42,15 @@ docker compose run --rm --no-deps bridge mcp-telegram-admin mark-absent ID --par
 `pending`/`failed`, сохраняя `sent` и их message IDs:
 
 ```sh
-docker compose run --rm --no-deps bridge mcp-telegram-admin resume ID --confirmed
-docker compose run --rm --no-deps bridge mcp-telegram-admin status ID
-docker compose up -d
+docker compose run --rm --no-deps bridge admin resume ID --confirmed
+docker compose run --rm --no-deps bridge admin status ID
+docker compose --profile https up -d
 ```
 
 `--confirmed` означает, что оператор уже выполнил сверку; это не автоматическая проверка.
 Действия фиксируются в `events`. Затем возобновите задачу ChatGPT с прежними правилами ID.
-Для локального запуска замените префикс Docker на `.venv/Scripts/mcp-telegram-admin`.
+Для локального запуска: `./bin/mcp-telegram.exe admin status ID` (Linux: без `.exe`).
+Флаги указывайте после ID. При существующем reverse proxy запускайте без профиля `https`.
 
 Если публикация `unknown` содержит уже отправленные части, общий статус остаётся
 `unknown`; `parts` показывает частичную доставку. Потеря БД, неверное решение оператора

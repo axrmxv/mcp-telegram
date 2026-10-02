@@ -1,0 +1,11 @@
+{$MCP_DOMAIN} {
+	request_body {
+		max_size 262144
+	}
+	reverse_proxy bridge:8000 {
+		flush_interval -1
+		transport http {
+			response_header_timeout 180s
+		}
+	}
+}
