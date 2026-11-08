@@ -12,10 +12,13 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 
+	appconfig "mcp-telegram/internal/config"
 	"mcp-telegram/internal/publication"
 )
 
 type Config struct {
+	AuthMode       appconfig.AuthMode
+	BearerToken    string
 	BaseURL        string
 	Issuer         string
 	Scope          string
@@ -32,28 +35,44 @@ func Handler(c Config, publications Publications, health func(context.Context) e
 	// SDK log messages may contain protocol payloads. Only application-owned safe
 	// messages are logged; secrets and digest text never enter transport logs.
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	server := mcp.NewServer(&mcp.Implementation{Name: "mcp-telegram", Version: "0.2.0"}, &mcp.ServerOptions{
+	server := mcp.NewServer(&mcp.Implementation{Name: "mcp-telegram", Version: "0.3.0"}, &mcp.ServerOptions{
 		Logger: quiet,
 		Instructions: "Publish supplied finished digests to one configured channel. " +
 			"Use real URLs. Never regenerate or guess links. Unknown delivery requires operator reconciliation.",
 	})
-	registerTools(server, publications, c.Scope)
+	var security mcp.Meta
+	if c.AuthMode == appconfig.AuthOAuth {
+		security = mcp.Meta{"securitySchemes": []any{map[string]any{"type": "oauth2", "scopes": []string{c.Scope}}}}
+	}
+	registerTools(server, publications, security)
 	transport := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
 		Stateless: true, JSONResponse: true, Logger: quiet,
 	})
 	const metadataPath = "/.well-known/oauth-protected-resource/mcp"
-	protected := auth.RequireBearerToken(verifier, &auth.RequireBearerTokenOptions{
-		ResourceMetadataURL: c.BaseURL + metadataPath,
-		Scopes:              []string{c.Scope},
-	})(strictBody(transport))
 	mux := http.NewServeMux()
+	var protected http.Handler
+	switch c.AuthMode {
+	case appconfig.AuthBearer:
+		protected = requireStaticBearer(c.BearerToken, strictBody(transport))
+	case appconfig.AuthOAuth:
+		protected = auth.RequireBearerToken(verifier, &auth.RequireBearerTokenOptions{
+			ResourceMetadataURL: c.BaseURL + metadataPath,
+			Scopes:              []string{c.Scope},
+		})(strictBody(transport))
+		mux.Handle(metadataPath, auth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
+			Resource:               c.BaseURL + "/mcp",
+			AuthorizationServers:   []string{c.Issuer},
+			ScopesSupported:        []string{c.Scope},
+			BearerMethodsSupported: []string{"header"},
+		}))
+	default:
+		// Defense in depth for callers that bypass config.Load: never serve MCP
+		// without an explicitly selected authentication mode.
+		protected = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "invalid_configuration", http.StatusServiceUnavailable)
+		})
+	}
 	mux.Handle("/mcp", limits(c, protected))
-	mux.Handle(metadataPath, auth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
-		Resource:               c.BaseURL + "/mcp",
-		AuthorizationServers:   []string{c.Issuer},
-		ScopesSupported:        []string{c.Scope},
-		BearerMethodsSupported: []string{"header"},
-	}))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if health(r.Context()) != nil {
@@ -66,9 +85,8 @@ func Handler(c Config, publications Publications, health func(context.Context) e
 	return mux
 }
 
-func registerTools(server *mcp.Server, publications Publications, scope string) {
+func registerTools(server *mcp.Server, publications Publications, security mcp.Meta) {
 	yes, no := true, false
-	security := mcp.Meta{"securitySchemes": []any{map[string]any{"type": "oauth2", "scopes": []string{scope}}}}
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "publish_digest",
 		Description: "Send supplied ready plain text and real URLs to the configured Telegram channel. " +

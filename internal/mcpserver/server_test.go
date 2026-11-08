@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	appconfig "mcp-telegram/internal/config"
 )
 
 func TestStreamableHTTPContract(t *testing.T) {
@@ -93,5 +95,59 @@ func TestStreamableHTTPContract(t *testing.T) {
 	h.ServeHTTP(w, r)
 	if w.Code != 413 {
 		t.Fatal("chunked limit", w.Code, w.Body.String())
+	}
+}
+
+func TestStaticBearerStreamableHTTPContract(t *testing.T) {
+	c := serverConfig()
+	c.AuthMode = appconfig.AuthBearer
+	c.BaseURL = "http://127.0.0.1:8000"
+	c.BearerToken = strings.Repeat("a", 64)
+	s := testStore(t)
+	calls := 0
+	p := publisher(t, s, func(context.Context, string) (int64, error) { calls++; return 17, nil })
+	// No OAuth verifier/IdP is needed even if old OAuth fields remain configured.
+	h := Handler(c, p, s.Ping, nil)
+	request := func(token, method string, params any) *httptest.ResponseRecorder {
+		return rpcAt(t, h, c.BaseURL+"/mcp", token, method, params)
+	}
+	for _, token := range []string{"", "wrong-token"} {
+		for _, method := range []string{"initialize", "tools/list", "tools/call"} {
+			w := request(token, method, map[string]any{"name": "publish_digest", "arguments": digest()})
+			if w.Code != http.StatusUnauthorized || strings.Contains(w.Header().Get("WWW-Authenticate"), "resource_metadata") {
+				t.Fatal("unauthenticated MCP call accepted", method, w.Code)
+			}
+		}
+	}
+	if calls != 0 {
+		t.Fatal("unauthorized delivery")
+	}
+	for _, path := range []string{"/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", c.BaseURL+path, nil))
+		if w.Code != http.StatusNotFound {
+			t.Fatal("static bearer mode advertised OAuth", w.Code)
+		}
+	}
+	w := request(c.BearerToken, "initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]string{"name": "local-test", "version": "1"}})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "mcp-telegram") {
+		t.Fatal("initialization failed", w.Code, w.Body.String())
+	}
+	w = request(c.BearerToken, "tools/list", map[string]any{})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "publish_digest") || !strings.Contains(w.Body.String(), "get_publication_status") || strings.Contains(w.Body.String(), "securitySchemes") {
+		t.Fatal("invalid tool listing", w.Code, w.Body.String())
+	}
+	for range 2 {
+		w = request(c.BearerToken, "tools/call", map[string]any{"name": "publish_digest", "arguments": digest()})
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"published"`) {
+			t.Fatal("publication failed", w.Code, w.Body.String())
+		}
+	}
+	if calls != 1 {
+		t.Fatal("duplicate delivery", calls)
+	}
+	w = request(c.BearerToken, "tools/call", map[string]any{"name": "get_publication_status", "arguments": map[string]string{"publication_id": digest().PublicationID}})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"message_id":17`) || strings.Contains(w.Body.String(), c.BearerToken) {
+		t.Fatal("invalid status response", w.Code)
 	}
 }

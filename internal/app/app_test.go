@@ -20,6 +20,7 @@ import (
 func testConfig(t *testing.T) config.Config {
 	t.Helper()
 	return config.Config{
+		AuthMode: config.AuthOAuth,
 		BotToken: "synthetic-token-for-local-tests", Channel: "-100123456", Database: filepath.Join(t.TempDir(), "publications.sqlite3"),
 		BaseURL: "https://bridge.example.com", Issuer: "https://idp.example.com/", JWKSURL: "https://idp.example.com/jwks", Subject: "owner",
 		Scope: "digest:publish", CallsPerMinute: 60, PublicationsPerHour: 6,

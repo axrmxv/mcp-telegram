@@ -17,6 +17,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
+	appconfig "mcp-telegram/internal/config"
 	"mcp-telegram/internal/publication"
 	"mcp-telegram/internal/sqlitejournal"
 )
@@ -49,8 +50,13 @@ func sign(t *testing.T, key *rsa.PrivateKey, claims jwt.MapClaims) string {
 
 func rpc(t *testing.T, h http.Handler, token, method string, params any) *httptest.ResponseRecorder {
 	t.Helper()
+	return rpcAt(t, h, "https://bridge.example.com/mcp", token, method, params)
+}
+
+func rpcAt(t *testing.T, h http.Handler, target, token, method string, params any) *httptest.ResponseRecorder {
+	t.Helper()
 	data, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
-	r := httptest.NewRequest("POST", "https://bridge.example.com/mcp", strings.NewReader(string(data)))
+	r := httptest.NewRequest("POST", target, strings.NewReader(string(data)))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept", "application/json, text/event-stream")
 	r.Header.Set("MCP-Protocol-Version", "2025-06-18")
@@ -65,7 +71,7 @@ func config() AuthConfig {
 }
 
 func serverConfig() Config {
-	return Config{BaseURL: "https://bridge.example.com", Issuer: config().Issuer, Scope: "digest:publish", CallsPerMinute: 600}
+	return Config{AuthMode: appconfig.AuthOAuth, BaseURL: "https://bridge.example.com", Issuer: config().Issuer, Scope: "digest:publish", CallsPerMinute: 600}
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

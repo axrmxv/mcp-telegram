@@ -1,5 +1,6 @@
 # Example for an existing Caddy running on the VPS host.
 # Replace this host; it must match PUBLIC_BASE_URL. Caddy manages HTTPS.
+# Set the upstream port below to APP_PORT from the project's .env (default 8000).
 mcp.example.com {
     request_body {
         max_size 262144
