@@ -17,7 +17,7 @@
 | `internal/publication` | Digest, типизированные состояния, точное разбиение текста, publisher и правила retry |
 | `internal/sqlitejournal` | SQL и транзакции, OS lock, чтение/запись журнала, offline-сверка |
 | `internal/telegram` | Типизированные запросы/ответы Bot API и классификация результата отправки |
-| `internal/mcpserver` | Официальный MCP SDK, OAuth/JWKS, health и HTTP-ограничения |
+| `internal/mcpserver` | Официальный MCP SDK, статический Bearer или OAuth/JWKS, health и HTTP-ограничения |
 
 ```mermaid
 flowchart LR
@@ -28,6 +28,7 @@ flowchart LR
     app --> db[sqlitejournal]
     app --> tg[telegram]
     mcp --> pub
+    mcp --> config
     db --> pub
     tg --> pub
 ```
@@ -38,10 +39,25 @@ flowchart LR
 `Publications`: только публикация и чтение статуса. Health получает функцию проверки БД.
 Операторские операции доступны через offline CLI и не входят в MCP-интерфейс.
 
-Конструкторы получают зависимости явно. `app` передаёт в MCP только публичные OAuth
-и HTTP-настройки, а в Telegram — токен и фиксированный канал. Скрытых глобальных клиентов
+Конструкторы получают зависимости явно. `app` передаёт в MCP выбранный режим, HTTP-настройки
+и статический MCP-ключ либо OAuth-verifier, а в Telegram — отдельный токен и фиксированный канал.
+Тип режима объявлен в `config`; пакет MCP не загружает `.env` самостоятельно. Скрытых глобальных клиентов
 и service locator нет. Интерфейсы определены на стороне потребителей, как описано в
 [Go Code Review Comments](https://go.dev/wiki/CodeReviewComments#interfaces).
+
+## Авторизация транспорта
+
+`AUTH_MODE` выбирается явно: `bearer` или `oauth`; при отсутствии сохраняется `oauth`.
+Статический режим использует SHA-256 и constant-time сравнение, принимает ровно один
+Authorization header, не принимает ключ из query/cookie и не публикует OAuth metadata.
+SDK не получает фиктивную OAuth-схему для статического ключа. Все запросы `/mcp`, включая
+initialize и tools/list, проходят общий guard до обработки MCP. Пустой ключ и неизвестный
+режим не открывают endpoint. Внешний HTTPS завершается Caddy; loopback HTTP разрешён только
+для bearer. OAuth-verifier вообще не создаётся в статическом режиме.
+
+OAuth сохраняет проверку RS256, issuer, audience, срока, владельца и scope, metadata
+RFC 9728 и OAuth-аннотации инструментов. Режимы не используются как fallback друг для друга.
+Журнал, правила доставки и операторские команды от способа авторизации не зависят.
 
 ## Ресурсы и отмена
 
@@ -103,6 +119,6 @@ message ID либо в `pending` после проверки отсутстви�
 Компилятор проверяет типы и реализацию интерфейсов; отдельный type checker не требуется.
 
 Тесты `publication` проверяют правила без внешних зависимостей; `sqlitejournal` — реальные
-транзакции и интеграцию publisher с БД. `mcpserver` проверяет OAuth и MCP-протокол,
+транзакции и интеграцию publisher с БД. `mcpserver` проверяет Bearer/OAuth и MCP-протокол,
 `telegram` — HTTP-контракт Bot API, `app` — команды и жизненный цикл. Внешние сервисы
 заменяются синтетическими ответами, а схемы и данные публикаций остаются настоящими SQLite.

@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/auth"
+
 	"mcp-telegram/internal/config"
 	"mcp-telegram/internal/mcpserver"
 	"mcp-telegram/internal/publication"
@@ -54,12 +56,7 @@ func runConfigured(ctx context.Context, cmd command, out io.Writer, c config.Con
 	if cmd.name != "serve" {
 		return runAdmin(ctx, cmd, out, store, publisher)
 	}
-	verifier := mcpserver.NewVerifier(mcpserver.AuthConfig{
-		Issuer: c.Issuer, JWKSURL: c.JWKSURL, ResourceURL: c.ResourceURL(), Subject: c.Subject,
-	}, client)
-	handler := mcpserver.Handler(mcpserver.Config{
-		BaseURL: c.BaseURL, Issuer: c.Issuer, Scope: c.Scope, CallsPerMinute: c.CallsPerMinute,
-	}, publisher, store.Ping, verifier.Verify)
+	handler := newMCPHandler(c, publisher, store.Ping, client)
 	server := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -73,6 +70,19 @@ func runConfigured(ctx context.Context, cmd command, out io.Writer, c config.Con
 		return err
 	}
 	return serve(ctx, server, listener, publisher.Close)
+}
+
+func newMCPHandler(c config.Config, publications mcpserver.Publications, health func(context.Context) error, client *http.Client) http.Handler {
+	var verifier auth.TokenVerifier
+	if c.AuthMode == config.AuthOAuth {
+		verifier = mcpserver.NewVerifier(mcpserver.AuthConfig{
+			Issuer: c.Issuer, JWKSURL: c.JWKSURL, ResourceURL: c.ResourceURL(), Subject: c.Subject,
+		}, client).Verify
+	}
+	return mcpserver.Handler(mcpserver.Config{
+		AuthMode: c.AuthMode, BearerToken: c.BearerToken,
+		BaseURL: c.BaseURL, Issuer: c.Issuer, Scope: c.Scope, CallsPerMinute: c.CallsPerMinute,
+	}, publications, health, verifier)
 }
 
 func serve(ctx context.Context, server *http.Server, listener net.Listener, stopDeliveries func()) error {
