@@ -2,6 +2,8 @@
 bin/
 *.test
 coverage.out
+# Machine-specific Docker Compose settings.
+/compose.override.yaml
 # Credentials, local tooling caches and publication journals.
 .env
 .env.*
