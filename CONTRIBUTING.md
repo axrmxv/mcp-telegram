@@ -45,8 +45,9 @@ bash scripts/check-volumes.sh
 ```
 
 Этот сценарий использует синтетические данные и удаляет созданные им временные
-контейнеры и volumes. Требуются Docker Compose, Python 3 и `tar`.
-GitHub Actions запускает те же проверки; их набор описан в
+контейнеры и volumes. Требуются Docker Compose, Python 3 и GNU tar.
+Проверки выполняются локально; GitHub Actions в проекте не настроен.
+Полный набор проверок описан в
 [документе о проверках](docs/verification.md).
 
 ## Как устроен код

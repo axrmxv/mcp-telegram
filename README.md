@@ -216,7 +216,7 @@ internal/
   texteditor/           адаптеры моделей для правок
 scripts/                проверки и вспомогательные команды
 docs/                   руководства пользователя и оператора
-.github/workflows/      автоматические проверки
+.github/                шаблоны issues и pull requests
 ```
 
 Тесты расположены рядом с кодом; SQL-фикстуры — в `internal/sqlitejournal/testdata/`.

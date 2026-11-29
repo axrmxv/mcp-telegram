@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Exercise the production image with a synthetic journal and two disposable volumes.
+# Requires Bash, Python 3, GNU tar and Docker Compose.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 scratch=$(mktemp -d)
