@@ -2,12 +2,16 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"mcp-telegram/internal/texteditor"
 
 	"github.com/joho/godotenv"
 )
@@ -25,10 +29,12 @@ var (
 	channelPattern = regexp.MustCompile(`^-100[0-9]+$`)
 	scopePattern   = regexp.MustCompile(`^[A-Za-z0-9:_-]+$`)
 	bearerPattern  = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
+	keyEnvPattern  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 type Config struct {
 	BotToken            string
+	TelegraphToken      string
 	Channel             string
 	Database            string
 	BaseURL             string
@@ -40,6 +46,13 @@ type Config struct {
 	Scope               string
 	CallsPerMinute      int
 	PublicationsPerHour int
+	ApprovalRequired    bool
+	ReviewerID          int64
+	AIEditingEnabled    bool
+	AIModels            []texteditor.Config
+	AIDefaultModel      string
+	OpenAIAPIKey        string
+	OpenAIModel         string
 }
 
 func (c Config) ResourceURL() string { return c.BaseURL + "/mcp" }
@@ -67,18 +80,35 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		return fallback
 	}
 	c := Config{
-		BotToken:    env("TELEGRAM_BOT_TOKEN", ""),
-		Channel:     env("TELEGRAM_CHANNEL_ID", ""),
-		Database:    env("DATABASE_PATH", "data/publications.sqlite3"),
-		BaseURL:     strings.TrimSuffix(env("PUBLIC_BASE_URL", ""), "/"),
-		AuthMode:    AuthMode(env("AUTH_MODE", string(AuthOAuth))),
-		BearerToken: env("MCP_BEARER_TOKEN", ""),
-		Issuer:      env("OAUTH_ISSUER", ""),
-		JWKSURL:     env("OAUTH_JWKS_URL", ""),
-		Subject:     env("OAUTH_ALLOWED_SUBJECT", ""),
-		Scope:       env("OAUTH_SCOPE", "digest:publish"),
+		BotToken:       env("TELEGRAM_BOT_TOKEN", ""),
+		TelegraphToken: env("TELEGRAPH_ACCESS_TOKEN", ""),
+		Channel:        env("TELEGRAM_CHANNEL_ID", ""),
+		Database:       env("DATABASE_PATH", "data/publications.sqlite3"),
+		BaseURL:        strings.TrimSuffix(env("PUBLIC_BASE_URL", ""), "/"),
+		AuthMode:       AuthMode(env("AUTH_MODE", string(AuthOAuth))),
+		BearerToken:    env("MCP_BEARER_TOKEN", ""),
+		Issuer:         env("OAUTH_ISSUER", ""),
+		JWKSURL:        env("OAUTH_JWKS_URL", ""),
+		Subject:        env("OAUTH_ALLOWED_SUBJECT", ""),
+		Scope:          env("OAUTH_SCOPE", "digest:publish"),
+		OpenAIAPIKey:   env("OPENAI_API_KEY", ""),
+		OpenAIModel:    env("OPENAI_MODEL", "gpt-5-mini"),
 	}
 	var err error
+	c.AIEditingEnabled, err = strconv.ParseBool(env("AI_EDITING_ENABLED", "false"))
+	if err != nil {
+		return Config{}, ErrInvalid
+	}
+	c.ApprovalRequired, err = strconv.ParseBool(env("TELEGRAM_APPROVAL_REQUIRED", "false"))
+	if err != nil {
+		return Config{}, ErrInvalid
+	}
+	if reviewer := env("TELEGRAM_REVIEWER_ID", ""); reviewer != "" {
+		c.ReviewerID, err = strconv.ParseInt(reviewer, 10, 64)
+		if err != nil || c.ReviewerID <= 0 {
+			return Config{}, ErrInvalid
+		}
+	}
 	c.CallsPerMinute, err = strconv.Atoi(env("CALLS_PER_MINUTE", "60"))
 	if err != nil {
 		return Config{}, ErrInvalid
@@ -87,10 +117,23 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 	if err != nil {
 		return Config{}, ErrInvalid
 	}
+	if c.AIEditingEnabled {
+		if err = c.loadAIModels(env("AI_MODELS_JSON", ""), env("AI_DEFAULT_MODEL", ""), lookup); err != nil {
+			return Config{}, ErrInvalid
+		}
+	}
 	return c, c.Validate()
 }
 
 func (c Config) Validate() error {
+	if c.AIEditingEnabled {
+		if !c.ApprovalRequired || c.validateAIModels() != nil {
+			return ErrInvalid
+		}
+	}
+	if c.ApprovalRequired && c.ReviewerID <= 0 {
+		return ErrInvalid
+	}
 	if len(c.BotToken) < 20 || !channelPattern.MatchString(c.Channel) || c.Database == "" {
 		return ErrInvalid
 	}
@@ -116,6 +159,82 @@ func (c Config) Validate() error {
 	}
 	localHTTP := c.AuthMode == AuthBearer && u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost" || u.Hostname() == "::1")
 	if u.Scheme != "https" && !localHTTP {
+		return ErrInvalid
+	}
+	return nil
+}
+
+// Catalog entries name credential variables; secret values are never stored in
+// the catalog JSON or returned in validation errors.
+type aiModelEntry struct {
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	BaseURL  string `json:"base_url"`
+	KeyEnv   string `json:"key_env"`
+}
+
+func (c *Config) loadAIModels(raw, defaultID string, lookup func(string) (string, bool)) error {
+	if strings.TrimSpace(raw) == "" {
+		c.AIModels = []texteditor.Config{c.legacyAIModel()}
+	} else {
+		var entries []aiModelEntry
+		decoder := json.NewDecoder(strings.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&entries); err != nil || len(entries) == 0 || len(entries) > 20 {
+			return ErrInvalid
+		}
+		if err := decoder.Decode(new(any)); err != io.EOF {
+			return ErrInvalid
+		}
+		c.AIModels = make([]texteditor.Config, 0, len(entries))
+		for _, entry := range entries {
+			var key string
+			if entry.KeyEnv != "" {
+				if !keyEnvPattern.MatchString(entry.KeyEnv) {
+					return ErrInvalid
+				}
+				var found bool
+				key, found = lookup(entry.KeyEnv)
+				if !found || key == "" {
+					return ErrInvalid
+				}
+			}
+			c.AIModels = append(c.AIModels, texteditor.Config{
+				ID: entry.ID, Label: entry.Label, Provider: entry.Provider,
+				Model: entry.Model, APIKey: key, BaseURL: entry.BaseURL,
+			})
+		}
+	}
+	c.AIDefaultModel = defaultID
+	if c.AIDefaultModel == "" {
+		c.AIDefaultModel = c.AIModels[0].ID
+	}
+	return c.validateAIModels()
+}
+
+func (c Config) legacyAIModel() texteditor.Config {
+	return texteditor.Config{ID: "openai-default", Label: "OpenAI · " + c.OpenAIModel, Provider: "openai", Model: c.OpenAIModel, APIKey: c.OpenAIAPIKey}
+}
+
+func (c Config) validateAIModels() error {
+	models := c.AIModels
+	if len(models) > 20 {
+		return ErrInvalid
+	}
+	if len(models) == 0 {
+		// Directly constructed configurations retain the original OpenAI fields.
+		models = []texteditor.Config{c.legacyAIModel()}
+	}
+	seen := make(map[string]bool, len(models))
+	for _, model := range models {
+		if seen[model.ID] || texteditor.ValidateConfig(model) != nil {
+			return ErrInvalid
+		}
+		seen[model.ID] = true
+	}
+	if c.AIDefaultModel != "" && !seen[c.AIDefaultModel] {
 		return ErrInvalid
 	}
 	return nil

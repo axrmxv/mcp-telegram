@@ -9,7 +9,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
+	"unicode/utf16"
 
 	"mcp-telegram/internal/publication"
 )
@@ -24,7 +26,36 @@ func New(client *http.Client, token, channel string) *Client {
 }
 
 func (t *Client) Send(ctx context.Context, text string) (int64, error) {
-	payload, err := json.Marshal(sendMessageRequest{ChatID: t.channel, Text: text, LinkPreviewOptions: previewOptions{IsDisabled: true}})
+	return t.sendMessage(ctx, text, nil)
+}
+
+// SendAnnouncement links the final caption produced by PreviewArticle.
+func (t *Client) SendAnnouncement(ctx context.Context, text, pageURL string) (int64, error) {
+	label := publication.ArticleLinkLabel
+	if !strings.HasSuffix(text, "\n\n"+label) || pageURL == "" {
+		return 0, &publication.SendFailure{Outcome: publication.PartFailed, Code: "invalid_telegram_announcement"}
+	}
+	entity := messageEntity{
+		Type:   "text_link",
+		Offset: utf16Length(strings.TrimSuffix(text, label)),
+		Length: utf16Length(label),
+		URL:    pageURL,
+	}
+	return t.sendMessage(ctx, text, []messageEntity{entity})
+}
+
+func utf16Length(text string) int {
+	var length int
+	for _, r := range text {
+		length += utf16.RuneLen(r)
+	}
+	return length
+}
+
+func (t *Client) sendMessage(ctx context.Context, text string, entities []messageEntity) (int64, error) {
+	payload, err := json.Marshal(sendMessageRequest{
+		ChatID: t.channel, Text: text, Entities: entities, LinkPreviewOptions: previewOptions{IsDisabled: true},
+	})
 	if err != nil {
 		return 0, &publication.SendFailure{Outcome: publication.PartFailed, Code: "invalid_telegram_payload"}
 	}

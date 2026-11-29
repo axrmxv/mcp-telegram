@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -90,11 +91,22 @@ func TestPersistedJournalCompatibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := mustStatus(t, s, "legacy:sent", "published")
-	if *result.Parts[0].MessageID != 42 {
-		t.Fatal(result)
+	messageID := int64(42)
+	want := publication.Snapshot{
+		PublicationID:   "legacy:sent",
+		PublicationDate: "2026-10-01",
+		Status:          publication.Published,
+		ContentSHA256:   "9573fc34c752f6f3263bd3e3a104fd40117770153d7ade7b7f773420877ef59e",
+		Parts:           []publication.Part{{Number: 1, State: publication.PartSent, MessageID: &messageID, Attempts: 1}},
+	}
+	if !reflect.DeepEqual(result, want) {
+		t.Fatalf("legacy snapshot = %+v, want %+v", result, want)
 	}
 	mustStatus(t, s, "legacy:interrupted", "unknown")
 	d := publication.Digest{PublicationID: "legacy:sent", PublicationDate: "2026-10-01", Text: "Старый выпуск\nhttps://go.dev/"}
+	if text, err := s.PartText(context.Background(), d.PublicationID, 1); err != nil || text != d.Text {
+		t.Fatalf("legacy part text = %q, err = %v", text, err)
+	}
 	created, err := s.Create(context.Background(), d, []string{d.Text}, 100)
 	if err != nil || created {
 		t.Fatal(created, err)

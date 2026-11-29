@@ -64,6 +64,9 @@ func (s *Store) initialize(ctx context.Context, channel string) error {
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return err
 	}
+	if err := s.migrateReviewEdits(ctx); err != nil {
+		return err
+	}
 	if _, err := s.db.ExecContext(ctx, "INSERT OR IGNORE INTO metadata VALUES ('channel', ?)", channel); err != nil {
 		return err
 	}
@@ -75,6 +78,30 @@ func (s *Store) initialize(ctx context.Context, channel string) error {
 		return publication.Code("database_channel_mismatch")
 	}
 	return nil
+}
+
+// SQLite cannot change a CHECK constraint in place. Replace the old table in
+// one transaction so a restart never loses the editor's active reply session.
+func (s *Store) migrateReviewEdits(ctx context.Context) error {
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		var definition string
+		if err := tx.QueryRowContext(ctx, "SELECT sql FROM sqlite_master WHERE type='table' AND name='review_edits'").Scan(&definition); err != nil {
+			return err
+		}
+		if strings.Contains(definition, "'instruction'") {
+			return nil
+		}
+		_, err := tx.ExecContext(ctx, `CREATE TABLE review_edits_migrated (
+		 editor INTEGER PRIMARY KEY, review_id TEXT NOT NULL REFERENCES reviews(id), token TEXT NOT NULL,
+		 field TEXT NOT NULL CHECK(field IN ('post','article','title','instruction')),
+		 prompt_id INTEGER NOT NULL CHECK(prompt_id > 0)
+		);
+		INSERT INTO review_edits_migrated(editor,review_id,token,field,prompt_id)
+		 SELECT editor,review_id,token,field,prompt_id FROM review_edits;
+		DROP TABLE review_edits;
+		ALTER TABLE review_edits_migrated RENAME TO review_edits;`)
+		return err
+	})
 }
 
 func sqliteURI(path string) string {
@@ -129,12 +156,15 @@ func (s *Store) Create(ctx context.Context, d publication.Digest, parts []string
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		var count int
-		if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM publications WHERE created>?", now()-3600).Scan(&count); err != nil {
+		var articleExists bool
+		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM articles WHERE id=?) OR EXISTS(SELECT 1 FROM reviews WHERE id=?)", d.PublicationID, d.PublicationID).Scan(&articleExists); err != nil {
 			return err
 		}
-		if count >= hourlyLimit {
-			return publication.Code("publication_rate_limited")
+		if articleExists {
+			return publication.Code("publication_conflict")
+		}
+		if err := checkPublicationLimit(ctx, tx, hourlyLimit); err != nil {
+			return err
 		}
 		if _, err = tx.ExecContext(ctx, "INSERT INTO publications VALUES (?,?,?,?,1,?)", d.PublicationID, d.PublicationDate, d.Text, fmt.Sprintf("%x", sha256.Sum256([]byte(d.Text))), now()); err != nil {
 			return err
@@ -148,6 +178,20 @@ func (s *Store) Create(ctx context.Context, d publication.Digest, parts []string
 		return event(ctx, tx, d.PublicationID, nil, "created")
 	})
 	return created && err == nil, err
+}
+
+func checkPublicationLimit(ctx context.Context, tx *sql.Tx, hourlyLimit int) error {
+	cutoff := now() - 3600
+	var count int
+	const query = `SELECT (SELECT count(*) FROM publications WHERE created>?) +
+	                      (SELECT count(*) FROM articles WHERE created>?)`
+	if err := tx.QueryRowContext(ctx, query, cutoff, cutoff).Scan(&count); err != nil {
+		return err
+	}
+	if count >= hourlyLimit {
+		return publication.Code("publication_rate_limited")
+	}
+	return nil
 }
 
 func (s *Store) Status(ctx context.Context, pid string) (publication.Snapshot, error) {

@@ -13,11 +13,14 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 
+	"mcp-telegram/internal/approval"
 	"mcp-telegram/internal/config"
 	"mcp-telegram/internal/mcpserver"
 	"mcp-telegram/internal/publication"
 	"mcp-telegram/internal/sqlitejournal"
 	"mcp-telegram/internal/telegram"
+	"mcp-telegram/internal/telegraph"
+	"mcp-telegram/internal/texteditor"
 )
 
 // Run executes one command. The caller owns signal handling and error reporting.
@@ -37,7 +40,12 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return publication.Code("invalid_configuration")
 	}
-	return runConfigured(ctx, cmd, out, c, ":8000")
+	address := ":8000"
+	if cmd.name == "serve-local" {
+		address = "127.0.0.1:8085"
+		cmd.name = "serve"
+	}
+	return runConfigured(ctx, cmd, out, c, address)
 }
 
 func runConfigured(ctx context.Context, cmd command, out io.Writer, c config.Config, address string) (err error) {
@@ -51,12 +59,39 @@ func runConfigured(ctx context.Context, cmd command, out io.Writer, c config.Con
 	}
 	client := newHTTPClient()
 	defer client.CloseIdleConnections()
-	publisher := publication.NewPublisher(store, telegram.New(client, c.BotToken, c.Channel), c.PublicationsPerHour)
+	sender := telegram.New(client, c.BotToken, c.Channel)
+	publisher := publication.NewPublisher(store, sender, c.PublicationsPerHour)
 	defer publisher.Close()
 	if cmd.name != "serve" {
 		return runAdmin(ctx, cmd, out, store, publisher)
 	}
-	handler := newMCPHandler(c, publisher, store.Ping, client)
+	var pages publication.PageCreator
+	if c.TelegraphToken != "" {
+		pages = telegraph.New(client, c.TelegraphToken)
+	}
+	services := &mcpserver.Publications{
+		Digests:  publisher,
+		Articles: publication.NewArticlePublisher(store, pages, sender, c.Channel, c.PublicationsPerHour),
+	}
+	var reviews *approval.Service
+	if c.ApprovalRequired {
+		reviews = approval.New(store, services.Articles, telegram.NewReviewBot(client, c.BotToken, c.ReviewerID), c.ReviewerID, c.Channel)
+		if c.AIEditingEnabled {
+			var models []approval.ModelOption
+			for _, option := range c.AIModels {
+				rewriter, err := texteditor.NewProvider(client, option)
+				if err != nil {
+					return err
+				}
+				models = append(models, approval.ModelOption{ID: option.ID, Label: option.Label, Rewriter: rewriter})
+			}
+			if err := reviews.SetModels(models, c.AIDefaultModel); err != nil {
+				return err
+			}
+		}
+		services.Articles = reviews
+	}
+	handler := newMCPHandler(c, services, store.Ping, client)
 	server := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -69,10 +104,16 @@ func runConfigured(ctx context.Context, cmd command, out io.Writer, c config.Con
 	if err != nil {
 		return err
 	}
+	if reviews != nil {
+		reviewCtx, stopReview := context.WithCancel(ctx)
+		reviewDone := make(chan struct{})
+		go func() { defer close(reviewDone); reviews.Run(reviewCtx) }()
+		defer func() { stopReview(); <-reviewDone }()
+	}
 	return serve(ctx, server, listener, publisher.Close)
 }
 
-func newMCPHandler(c config.Config, publications mcpserver.Publications, health func(context.Context) error, client *http.Client) http.Handler {
+func newMCPHandler(c config.Config, publications *mcpserver.Publications, health func(context.Context) error, client *http.Client) http.Handler {
 	var verifier auth.TokenVerifier
 	if c.AuthMode == config.AuthOAuth {
 		verifier = mcpserver.NewVerifier(mcpserver.AuthConfig{
@@ -80,7 +121,8 @@ func newMCPHandler(c config.Config, publications mcpserver.Publications, health 
 		}, client).Verify
 	}
 	return mcpserver.Handler(mcpserver.Config{
-		AuthMode: c.AuthMode, BearerToken: c.BearerToken,
+		ApprovalRequired: c.ApprovalRequired,
+		AuthMode:         c.AuthMode, BearerToken: c.BearerToken, Channel: c.Channel,
 		BaseURL: c.BaseURL, Issuer: c.Issuer, Scope: c.Scope, CallsPerMinute: c.CallsPerMinute,
 	}, publications, health, verifier)
 }

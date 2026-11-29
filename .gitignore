@@ -1,5 +1,7 @@
 # Go build and test outputs.
 bin/
+/mcp-telegram
+/mcp-telegram.exe
 *.test
 coverage.out
 # Credentials, local tooling caches and publication journals.
@@ -14,3 +16,6 @@ data/
 *.pem
 *.key
 *.log
+# Operating-system metadata.
+.DS_Store
+Thumbs.db
