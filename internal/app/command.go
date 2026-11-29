@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -11,14 +12,19 @@ import (
 	"mcp-telegram/internal/sqlitejournal"
 )
 
-const usage = "mcp-telegram [healthcheck | admin COMMAND ID [--part N] [--message-id N] [--confirmed]]\n" +
-	"Commands: status, show-part, mark-sent, mark-absent, resume. Flags follow ID."
+const usage = "mcp-telegram [serve-local | healthcheck | admin COMMAND ID [FLAGS]]\n" +
+	"serve-local listens on 127.0.0.1:8085.\n" +
+	"Digest: status, show-part, mark-sent, mark-absent, resume. Flags follow ID.\n" +
+	"Article: status, confirm-article ID --article-path PATH --article-url URL --confirmed,\n" +
+	"confirm-announcement ID --message-id N --confirmed, confirm-absent ID --stage telegraph|telegram --confirmed."
 
 type command struct {
 	name      string
 	id        string
 	part      int
 	messageID int64
+	stage     publication.ArticleStage
+	outcome   publication.ArticleOutcome
 }
 
 // Parse the entire command before opening the journal. A typo or missing
@@ -33,6 +39,8 @@ func parseCommand(args []string) (command, error) {
 			return command{name: "help"}, nil
 		case "healthcheck":
 			return command{name: "healthcheck"}, nil
+		case "serve-local":
+			return command{name: "serve-local"}, nil
 		}
 	}
 	if len(args) < 3 || args[0] != "admin" {
@@ -40,7 +48,7 @@ func parseCommand(args []string) (command, error) {
 	}
 	cmd := command{name: args[1], id: args[2]}
 	switch cmd.name {
-	case "status", "show-part", "mark-sent", "mark-absent", "resume":
+	case "status", "show-part", "mark-sent", "mark-absent", "resume", "confirm-article", "confirm-announcement", "confirm-absent":
 	default:
 		return command{}, publication.Code("unknown_command")
 	}
@@ -49,8 +57,19 @@ func parseCommand(args []string) (command, error) {
 	}
 	flags := flag.NewFlagSet("admin", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	flags.IntVar(&cmd.part, "part", 0, "")
-	flags.Int64Var(&cmd.messageID, "message-id", 0, "")
+	var stageName string
+	switch cmd.name {
+	case "confirm-article":
+		flags.StringVar(&cmd.outcome.Path, "article-path", "", "")
+		flags.StringVar(&cmd.outcome.URL, "article-url", "", "")
+	case "confirm-announcement":
+		flags.Int64Var(&cmd.messageID, "message-id", 0, "")
+	case "confirm-absent":
+		flags.StringVar(&stageName, "stage", "", "")
+	default:
+		flags.IntVar(&cmd.part, "part", 0, "")
+		flags.Int64Var(&cmd.messageID, "message-id", 0, "")
+	}
 	confirmed := flags.Bool("confirmed", false, "")
 	if flags.Parse(args[3:]) != nil || flags.NArg() != 0 {
 		return command{}, publication.Code("invalid_arguments")
@@ -61,14 +80,30 @@ func parseCommand(args []string) (command, error) {
 	if (cmd.name == "show-part" || cmd.name == "mark-sent" || cmd.name == "mark-absent") && cmd.part <= 0 {
 		return command{}, publication.Code("positive_part_required")
 	}
-	if cmd.name == "mark-sent" && cmd.messageID <= 0 {
+	if (cmd.name == "mark-sent" || cmd.name == "confirm-announcement") && cmd.messageID <= 0 {
 		return command{}, publication.Code("positive_message_id_required")
+	}
+	switch cmd.name {
+	case "confirm-article":
+		if !publication.ValidArticlePage(cmd.outcome.Path, cmd.outcome.URL) {
+			return command{}, publication.Code("invalid_article_page")
+		}
+		cmd.stage, cmd.outcome.State = publication.PageStage, publication.ArticlePublished
+	case "confirm-announcement":
+		cmd.stage, cmd.outcome.State = publication.AnnouncementStage, publication.ArticlePublished
+		cmd.outcome.MessageID = cmd.messageID
+	case "confirm-absent":
+		cmd.stage = publication.ArticleStage(stageName)
+		if cmd.stage != publication.PageStage && cmd.stage != publication.AnnouncementStage {
+			return command{}, publication.Code("invalid_article_stage")
+		}
+		cmd.outcome.State = publication.ArticlePending
 	}
 	return cmd, nil
 }
 
 func runAdmin(ctx context.Context, cmd command, out io.Writer, store *sqlitejournal.Store, publisher *publication.Publisher) error {
-	var result publication.Snapshot
+	var result any
 	var err error
 	switch cmd.name {
 	case "show-part":
@@ -84,12 +119,17 @@ func runAdmin(ctx context.Context, cmd command, out io.Writer, store *sqlitejour
 		err = store.Reconcile(ctx, cmd.id, cmd.part, nil)
 	case "resume":
 		result, err = publisher.Resume(ctx, cmd.id)
+	case "confirm-article", "confirm-announcement", "confirm-absent":
+		err = store.ReconcileArticle(ctx, cmd.id, cmd.stage, cmd.outcome)
 	}
 	if err != nil {
 		return err
 	}
 	if cmd.name != "resume" {
 		result, err = store.Status(ctx, cmd.id)
+		if errors.Is(err, publication.Code("publication_not_found")) {
+			result, err = store.ArticleStatus(ctx, cmd.id)
+		}
 		if err != nil {
 			return err
 		}

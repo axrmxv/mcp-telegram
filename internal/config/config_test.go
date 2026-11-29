@@ -23,6 +23,17 @@ func parseEnvironment(values map[string]string) (Config, error) {
 	return parse(func(key string) (string, bool) { value, ok := values[key]; return value, ok })
 }
 
+func TestOptionalTelegraphToken(t *testing.T) {
+	values := validEnvironment()
+	for _, token := range []string{"", "synthetic-telegraph-access-token"} {
+		values["TELEGRAPH_ACCESS_TOKEN"] = token
+		c, err := parseEnvironment(values)
+		if err != nil || c.TelegraphToken != token {
+			t.Fatal("incorrect Telegraph configuration")
+		}
+	}
+}
+
 func TestValidation(t *testing.T) {
 	valid, err := parseEnvironment(validEnvironment())
 	if err != nil || valid.AuthMode != AuthOAuth || valid.PublicationsPerHour != 6 || valid.CallsPerMinute != 60 {

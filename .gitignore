@@ -1,5 +1,7 @@
 # Go build and test outputs.
 bin/
+/mcp-telegram
+/mcp-telegram.exe
 *.test
 coverage.out
 # Machine-specific Docker Compose settings.
@@ -16,3 +18,6 @@ data/
 *.pem
 *.key
 *.log
+# Operating-system metadata.
+.DS_Store
+Thumbs.db

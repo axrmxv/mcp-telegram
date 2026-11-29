@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -18,7 +19,7 @@ func TestStreamableHTTPContract(t *testing.T) {
 	s := testStore(t)
 	calls := 0
 	p := publisher(t, s, func(context.Context, string) (int64, error) { calls++; return 17, nil })
-	h := Handler(serverConfig(), p, s.Ping, v.Verify)
+	h := Handler(serverConfig(), &Publications{Digests: p}, s.Ping, v.Verify)
 	w := rpc(t, h, "invalid", "tools/list", map[string]any{})
 	if w.Code != 401 || !strings.Contains(w.Header().Get("WWW-Authenticate"), "oauth-protected-resource/mcp") {
 		t.Fatal(w.Code, w.Body.String())
@@ -38,22 +39,42 @@ func TestStreamableHTTPContract(t *testing.T) {
 	var listing struct {
 		Result struct {
 			Tools []struct {
-				Name        string
-				InputSchema struct{ Properties map[string]any }
-				Annotations struct{ ReadOnlyHint bool }
-				Meta        map[string]any `json:"_meta"`
+				Name         string
+				InputSchema  struct{ Properties map[string]any }
+				OutputSchema struct{ Properties map[string]any }
+				Annotations  struct {
+					ReadOnlyHint  bool
+					OpenWorldHint *bool
+				}
+				Meta map[string]any `json:"_meta"`
 			}
 		}
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &listing); err != nil {
 		t.Fatal(err)
 	}
-	if len(listing.Result.Tools) != 2 {
+	if len(listing.Result.Tools) != 4 {
 		t.Fatal(w.Body.String())
 	}
 	for _, tool := range listing.Result.Tools {
 		if tool.Name == "publish_digest" && (tool.Annotations.ReadOnlyHint || len(tool.InputSchema.Properties) != 3 || tool.Meta["securitySchemes"] == nil) {
 			t.Fatal(w.Body.String())
+		}
+		if tool.Name == "publish_publication" {
+			if tool.Annotations.ReadOnlyHint || tool.Annotations.OpenWorldHint == nil || !*tool.Annotations.OpenWorldHint || tool.Meta["securitySchemes"] == nil {
+				t.Fatal("invalid article publishing metadata", w.Body.String())
+			}
+			if len(tool.InputSchema.Properties) != 4 || tool.InputSchema.Properties["publication_id"] == nil || tool.OutputSchema.Properties["message_id"] == nil {
+				t.Fatal("invalid article publishing schemas", w.Body.String())
+			}
+		}
+		if tool.Name == "preview_publication" {
+			if !tool.Annotations.ReadOnlyHint || tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint || tool.Meta["securitySchemes"] == nil {
+				t.Fatal("invalid preview metadata", w.Body.String())
+			}
+			if len(tool.InputSchema.Properties) != 3 || len(tool.OutputSchema.Properties) != 4 || tool.OutputSchema.Properties["chat_id"] == nil {
+				t.Fatal("invalid preview schemas", w.Body.String())
+			}
 		}
 	}
 	args := map[string]any{"name": "publish_digest", "arguments": digest()}
@@ -98,6 +119,59 @@ func TestStreamableHTTPContract(t *testing.T) {
 	}
 }
 
+func TestPreviewPublicationOverMCP(t *testing.T) {
+	c := serverConfig()
+	c.AuthMode = appconfig.AuthBearer
+	c.BearerToken = strings.Repeat("a", 64)
+	c.Channel = "-100987654"
+	// No publisher, journal, or network client is available to this handler.
+	h := Handler(c, nil, nil, nil)
+	args := map[string]string{
+		"title":        "Как выбрать LLM",
+		"article_text": "Проверяем вызовы инструментов.\n\nСравниваем задержку.",
+		"announcement": "Тестируем AI-агента 🤖",
+	}
+	call := func(token string) *httptest.ResponseRecorder {
+		t.Helper()
+		return rpc(t, h, token, "tools/call", map[string]any{"name": "preview_publication", "arguments": args})
+	}
+	if w := call("wrong"); w.Code != http.StatusUnauthorized {
+		t.Fatalf("preview without valid bearer: %d", w.Code)
+	}
+	w := call(c.BearerToken)
+	var envelope struct {
+		Result struct {
+			Content           []struct{ Type, Text string }
+			StructuredContent map[string]any
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"title": args["title"], "chat_id": c.Channel,
+		"paragraphs":   []any{"Проверяем вызовы инструментов.", "Сравниваем задержку."},
+		"announcement": args["announcement"] + "\n\nЧитать статью",
+	}
+	if w.Code != http.StatusOK || !reflect.DeepEqual(envelope.Result.StructuredContent, want) {
+		t.Fatalf("unexpected preview: %d %s", w.Code, w.Body)
+	}
+	content := envelope.Result.Content
+	var text map[string]any
+	if len(content) != 1 || content[0].Type != "text" || json.Unmarshal([]byte(content[0].Text), &text) != nil || !reflect.DeepEqual(text, want) {
+		t.Fatal("missing preview for text-only clients", w.Body.String())
+	}
+	args["chat_id"] = "-100111111"
+	if w := call(c.BearerToken); !strings.Contains(w.Body.String(), `"isError":true`) {
+		t.Fatal("caller-selected channel accepted", w.Body.String())
+	}
+	delete(args, "chat_id")
+	args["title"] = " "
+	if w := call(c.BearerToken); !strings.Contains(w.Body.String(), `"isError":true`) || !strings.Contains(w.Body.String(), "invalid_article_title") || strings.Contains(w.Body.String(), "Проверяем вызовы") {
+		t.Fatal("invalid article preview", w.Body.String())
+	}
+}
+
 func TestStaticBearerStreamableHTTPContract(t *testing.T) {
 	c := serverConfig()
 	c.AuthMode = appconfig.AuthBearer
@@ -107,7 +181,7 @@ func TestStaticBearerStreamableHTTPContract(t *testing.T) {
 	calls := 0
 	p := publisher(t, s, func(context.Context, string) (int64, error) { calls++; return 17, nil })
 	// No OAuth verifier/IdP is needed even if old OAuth fields remain configured.
-	h := Handler(c, p, s.Ping, nil)
+	h := Handler(c, &Publications{Digests: p}, s.Ping, nil)
 	request := func(token, method string, params any) *httptest.ResponseRecorder {
 		return rpcAt(t, h, c.BaseURL+"/mcp", token, method, params)
 	}

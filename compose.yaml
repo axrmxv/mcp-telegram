@@ -4,7 +4,7 @@ services:
     build: .
     restart: unless-stopped
     init: true
-    env_file: .env
+    env_file: ${MCP_ENV_FILE:-.env}
     environment:
       DATABASE_PATH: /data/publications.sqlite3
     ports:

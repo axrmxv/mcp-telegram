@@ -10,6 +10,12 @@ import (
 
 func (s *Store) Recover(ctx context.Context) error {
 	return s.transaction(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "UPDATE reviews SET state='delivery_unknown',control_message_id=0 WHERE state='preparing'"); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE review_rewrites SET state='interrupted',error='interrupted' WHERE state='running'"); err != nil {
+			return err
+		}
 		queries := []string{"INSERT INTO events SELECT NULL,id,NULL,'interrupted',? FROM publications WHERE active=1", "INSERT INTO events SELECT NULL,publication_id,number,'unknown:interrupted',? FROM parts WHERE state='sending'"}
 		for _, query := range queries {
 			if _, err := tx.ExecContext(ctx, query, now()); err != nil {
@@ -19,8 +25,10 @@ func (s *Store) Recover(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, "UPDATE parts SET state='unknown',error='interrupted' WHERE state='sending'"); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE publications SET active=0 WHERE active=1")
-		return err
+		if _, err := tx.ExecContext(ctx, "UPDATE publications SET active=0 WHERE active=1"); err != nil {
+			return err
+		}
+		return recoverArticles(ctx, tx)
 	})
 }
 
