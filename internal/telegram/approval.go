@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mcp-telegram/internal/approval"
 	"mcp-telegram/internal/publication"
@@ -39,7 +40,7 @@ func (b *ReviewBot) request(ctx context.Context, method string, payload, result 
 	if b.editor <= 0 || b.token == "" {
 		return publication.Code("invalid_review_configuration")
 	}
-	body, err := json.Marshal(payload)
+	body, contentType, err := encodePayload(payload)
 	if err != nil {
 		return publication.Code("invalid_review_request")
 	}
@@ -47,7 +48,7 @@ func (b *ReviewBot) request(ctx context.Context, method string, payload, result 
 	if err != nil {
 		return publication.Code("invalid_review_request")
 	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", contentType)
 	resp, err := b.client.Do(req)
 	if err != nil {
 		return publication.Code("telegram_review_transport_error")
@@ -58,13 +59,17 @@ func (b *ReviewBot) request(ctx context.Context, method string, payload, result 
 		return publication.Code("invalid_review_response")
 	}
 	var envelope struct {
-		OK     bool            `json:"ok"`
-		Result json.RawMessage `json:"result"`
+		OK          bool            `json:"ok"`
+		Result      json.RawMessage `json:"result"`
+		Description string          `json:"description"`
 	}
 	if json.Unmarshal(raw, &envelope) != nil {
 		return publication.Code("invalid_review_response")
 	}
 	if resp.StatusCode != 200 || !envelope.OK {
+		if resp.StatusCode == http.StatusBadRequest && method == "editMessageText" && strings.HasPrefix(envelope.Description, "Bad Request: message is not modified") {
+			return publication.Code("review_message_unchanged")
+		}
 		return publication.Code("telegram_review_rejected_" + strconv.Itoa(resp.StatusCode))
 	}
 	if result != nil && json.Unmarshal(envelope.Result, result) != nil {
@@ -73,37 +78,69 @@ func (b *ReviewBot) request(ctx context.Context, method string, payload, result 
 	return nil
 }
 func (b *ReviewBot) Send(ctx context.Context, text string, buttons [][]approval.Button, forceReply bool) (int64, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if delay := time.Until(b.lastSend.Add(1100 * time.Millisecond)); delay > 0 {
-		select {
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		case <-time.After(delay):
-		}
-	}
-	b.lastSend = time.Now()
 	payload := map[string]any{"chat_id": b.editor, "text": text, "link_preview_options": previewOptions{IsDisabled: true}}
 	if len(buttons) > 0 {
 		payload["reply_markup"] = map[string]any{"inline_keyboard": buttons}
 	} else if forceReply {
 		payload["reply_markup"] = map[string]any{"force_reply": true, "input_field_placeholder": "Ваш ответ боту"}
+	} else {
+		payload["reply_markup"] = map[string]bool{"remove_keyboard": true}
 	}
+	message, err := b.send(ctx, "sendMessage", payload)
+	return message.ID, err
+}
+
+func (b *ReviewBot) SendPost(ctx context.Context, text, pageURL, image string) (string, error) {
+	method, payload, err := announcementPayload(text, pageURL, image)
+	if err != nil {
+		return "", err
+	}
+	payload["chat_id"] = b.editor
+	payload["reply_markup"] = map[string]bool{"remove_keyboard": true}
+	message, err := b.send(ctx, method, payload)
+	if err != nil || image == "" {
+		return "", err
+	}
+	fileID := message.LargestPhotoFileID()
+	if fileID == "" {
+		return "", publication.Code("invalid_review_response")
+	}
+	return fileID, nil
+}
+
+func (b *ReviewBot) send(ctx context.Context, method string, payload map[string]any) (approval.Message, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if delay := time.Until(b.lastSend.Add(1100 * time.Millisecond)); delay > 0 {
+		select {
+		case <-ctx.Done():
+			return approval.Message{}, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+	b.lastSend = time.Now()
 	var message approval.Message
-	if err := b.request(ctx, "sendMessage", payload, &message); err != nil {
-		return 0, err
+	if err := b.request(ctx, method, payload, &message); err != nil {
+		return approval.Message{}, err
 	}
 	if message.ID <= 0 || message.Chat.ID != b.editor || message.Chat.Type != "private" {
-		return 0, publication.Code("invalid_review_recipient")
+		return approval.Message{}, publication.Code("invalid_review_recipient")
 	}
-	return message.ID, nil
+	return message, nil
 }
 func (b *ReviewBot) Edit(ctx context.Context, id int64, text string) error {
+	return b.EditMenu(ctx, id, text, [][]approval.Button{})
+}
+
+func (b *ReviewBot) EditMenu(ctx context.Context, id int64, text string, buttons [][]approval.Button) error {
 	if id <= 0 {
 		return publication.Code("invalid_message_id")
 	}
 	var message approval.Message
-	err := b.request(ctx, "editMessageText", map[string]any{"chat_id": b.editor, "message_id": id, "text": text, "link_preview_options": previewOptions{IsDisabled: true}, "reply_markup": map[string]any{"inline_keyboard": [][]approval.Button{}}}, &message)
+	err := b.request(ctx, "editMessageText", map[string]any{"chat_id": b.editor, "message_id": id, "text": text, "link_preview_options": previewOptions{IsDisabled: true}, "reply_markup": map[string]any{"inline_keyboard": buttons}}, &message)
+	if errors.Is(err, publication.Code("review_message_unchanged")) {
+		return nil // Repeated clicks may render the same menu again.
+	}
 	if err != nil {
 		return err
 	}
@@ -121,11 +158,23 @@ func (b *ReviewBot) Poll(ctx context.Context, offset int64) ([]approval.Update, 
 	return updates, err
 }
 func (b *ReviewBot) SetMenu(ctx context.Context) error {
-	commands := []map[string]string{{"command": "start", "description": "Открыть меню согласований"}, {"command": "pending", "description": "Черновики на согласовании"}, {"command": "model", "description": "Выбрать модель для правок"}, {"command": "status", "description": "Состояние бота и очередь"}, {"command": "cancel", "description": "Отменить ввод правок"}, {"command": "help", "description": "Как согласовать и изменить публикацию"}}
-	if err := b.request(ctx, "setMyCommands", map[string]any{"commands": commands, "scope": map[string]any{"type": "chat", "chat_id": b.editor}}, nil); err != nil {
+	commands := []map[string]string{
+		{"command": "start", "description": "Начать работу с ботом"},
+		{"command": "menu", "description": "Открыть меню с кнопками"},
+		{"command": "pending", "description": "Черновики на согласовании"},
+		{"command": "model", "description": "Выбрать модель для правок"},
+		{"command": "status", "description": "Состояние бота и очередь"},
+		{"command": "help", "description": "Справка по согласованию"},
+		{"command": "cancel", "description": "Отменить ввод правок"},
+	}
+	if err := b.request(ctx, "setMyCommands", map[string]any{"commands": commands, "scope": map[string]string{"type": "default"}}, nil); err != nil {
 		return err
 	}
-	return b.request(ctx, "setChatMenuButton", map[string]any{"chat_id": b.editor, "menu_button": map[string]string{"type": "commands"}}, nil)
+	// An older per-chat list would shadow the global command catalog.
+	if err := b.request(ctx, "deleteMyCommands", map[string]any{"scope": map[string]any{"type": "chat", "chat_id": b.editor}}, nil); err != nil {
+		return err
+	}
+	return b.request(ctx, "setChatMenuButton", map[string]any{"chat_id": b.editor, "menu_button": map[string]string{"type": "default"}}, nil)
 }
 func (b *ReviewBot) ReadTextFile(ctx context.Context, doc approval.Document) (string, error) {
 	const maxSize = 96 * 1024

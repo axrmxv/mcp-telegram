@@ -67,6 +67,9 @@ func (s *Store) initialize(ctx context.Context, channel string) error {
 	if err := s.migrateReviewEdits(ctx); err != nil {
 		return err
 	}
+	if err := s.migrateReviewPages(ctx); err != nil {
+		return err
+	}
 	if _, err := s.db.ExecContext(ctx, "INSERT OR IGNORE INTO metadata VALUES ('channel', ?)", channel); err != nil {
 		return err
 	}
@@ -88,12 +91,12 @@ func (s *Store) migrateReviewEdits(ctx context.Context) error {
 		if err := tx.QueryRowContext(ctx, "SELECT sql FROM sqlite_master WHERE type='table' AND name='review_edits'").Scan(&definition); err != nil {
 			return err
 		}
-		if strings.Contains(definition, "'instruction'") {
+		if strings.Contains(definition, "'image'") && strings.Contains(definition, "'instruction'") {
 			return nil
 		}
 		_, err := tx.ExecContext(ctx, `CREATE TABLE review_edits_migrated (
 		 editor INTEGER PRIMARY KEY, review_id TEXT NOT NULL REFERENCES reviews(id), token TEXT NOT NULL,
-		 field TEXT NOT NULL CHECK(field IN ('post','article','title','instruction')),
+		 field TEXT NOT NULL CHECK(field IN ('post','article','title','instruction','image')),
 		 prompt_id INTEGER NOT NULL CHECK(prompt_id > 0)
 		);
 		INSERT INTO review_edits_migrated(editor,review_id,token,field,prompt_id)

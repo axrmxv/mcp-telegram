@@ -15,21 +15,27 @@ import (
 var _ approval.Journal = (*Store)(nil)
 
 // A review ID cannot bypass the editor gate through another publication path.
-func requireApprovedReview(ctx context.Context, tx *sql.Tx, id, hash string) error {
-	var raw, state string
-	err := tx.QueryRowContext(ctx, "SELECT payload,state FROM reviews WHERE id=?", id).Scan(&raw, &state)
-	if errors.Is(err, sql.ErrNoRows) {
+func requireReview(ctx context.Context, tx *sql.Tx, id, hash, token string) error {
+	var raw, state, savedToken, imageFileID string
+	err := tx.QueryRowContext(ctx, "SELECT payload,state,token,image_file_id FROM reviews WHERE id=?", id).Scan(&raw, &state, &savedToken, &imageFileID)
+	if errors.Is(err, sql.ErrNoRows) && token == "" {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if state != "approved" {
+	if token == "" && state != "approved" {
 		return publication.Code("telegram_approval_required")
+	}
+	if token != "" && (token != savedToken || state != "preparing") {
+		return publication.Code("review_changed")
 	}
 	var in publication.ArticleRequest
 	if err = json.Unmarshal([]byte(raw), &in); err != nil {
 		return err
+	}
+	if token == "" && in.HasImage() && imageFileID == "" {
+		return publication.Code("review_image_not_saved")
 	}
 	input, err := json.Marshal(in.ArticleInput)
 	if err != nil {
@@ -42,14 +48,14 @@ func requireApprovedReview(ctx context.Context, tx *sql.Tx, id, hash string) err
 	return nil
 }
 
-const reviewQuery = `SELECT original_payload,payload,editor,token,state,revision,control_message_id,finished FROM reviews`
+const reviewQuery = `SELECT original_payload,payload,editor,token,state,revision,control_message_id,finished,image_file_id FROM reviews`
 
 type rowScanner interface{ Scan(...any) error }
 
 func scanReview(row rowScanner) (approval.Draft, error) {
 	var d approval.Draft
 	var raw string
-	err := row.Scan(&d.Original, &raw, &d.Editor, &d.Token, &d.State, &d.Revision, &d.MessageID, &d.Finished)
+	err := row.Scan(&d.Original, &raw, &d.Editor, &d.Token, &d.State, &d.Revision, &d.MessageID, &d.Finished, &d.ImageFileID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, publication.Code("publication_not_found")
 	}
@@ -249,6 +255,9 @@ func (s *Store) ReplaceReview(ctx context.Context, editor int64, e approval.Edit
 		}
 		if !valid || in.PublicationID != e.PublicationID || len(token) != 32 {
 			return publication.Code("review_changed")
+		}
+		if err := reviseReviewArticle(ctx, tx, in); err != nil {
+			return err
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE reviews SET payload=?,token=?,state='preparing',revision=revision+1,control_message_id=0 WHERE id=? AND editor=? AND token=? AND state='pending'`, string(payload), token, e.PublicationID, editor, e.Token)
 		if err != nil {

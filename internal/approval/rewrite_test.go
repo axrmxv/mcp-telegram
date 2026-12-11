@@ -134,11 +134,11 @@ func TestRewriteUsesCurrentDraftAndRequiresLatestApproval(t *testing.T) {
 	if _, err = f.store.GetEdit(t.Context(), reviewEditor); !errors.Is(err, publication.Code("edit_not_started")) {
 		t.Fatal("completed instruction session was retained", err)
 	}
-	f.public.calls(t, 0, 0)
+	f.public.calls(t, 1, 0)
 	for _, old := range []approval.Draft{first, before} {
 		handle(t, f.service, callback(old, "approve"))
 	}
-	f.public.calls(t, 0, 0)
+	f.public.calls(t, 1, 0)
 
 	// Replaying the same Telegram message after the session was cleared must
 	// not interpret it as a new automatic instruction for the sole draft.
@@ -181,7 +181,7 @@ func TestSinglePendingDraftAcceptsPlainInstruction(t *testing.T) {
 	if r.count() != 1 {
 		t.Fatalf("plain instruction replayed %d times", r.count())
 	}
-	f.public.calls(t, 0, 0)
+	f.public.calls(t, 1, 0)
 }
 
 func TestRewriteDoesNotGuessBetweenDraftsOrUnrelatedReplies(t *testing.T) {
@@ -215,7 +215,7 @@ func TestRewriteDoesNotGuessBetweenDraftsOrUnrelatedReplies(t *testing.T) {
 			for _, d := range drafts {
 				assertSameDraft(t, f.draft(t, d.Request.PublicationID), d)
 			}
-			f.public.calls(t, 0, 0)
+			f.public.calls(t, len(drafts), 0)
 		})
 	}
 }
@@ -244,7 +244,7 @@ func TestUnauthorizedInstructionsNeverCallRewriter(t *testing.T) {
 				t.Fatal("unauthorized or unrelated instruction invoked the model")
 			}
 			assertSameDraft(t, f.draft(t, d.Request.PublicationID), d)
-			f.public.calls(t, 0, 0)
+			f.public.calls(t, 1, 0)
 		})
 	}
 }
@@ -290,7 +290,7 @@ func TestRewriteFailureKeepsDraftAndRequiresNewMessageToRetry(t *testing.T) {
 			if got.Request.ArticleInput != r.result || got.Revision != d.Revision+1 {
 				t.Fatalf("new instruction did not update the draft: %+v", got)
 			}
-			f.public.calls(t, 0, 0)
+			f.public.calls(t, 1, 0)
 		})
 	}
 }
@@ -324,7 +324,7 @@ func TestLiteralReplacementRemainsExactWithRewriterEnabled(t *testing.T) {
 			if r.count() != 0 {
 				t.Fatal("literal replacement invoked the model")
 			}
-			f.public.calls(t, 0, 0)
+			f.public.calls(t, 1, 0)
 		})
 	}
 }
@@ -362,13 +362,13 @@ func TestRewrittenPreviewFailureDoesNotRegenerateOrPublish(t *testing.T) {
 		t.Fatalf("retry after uncertain preview = %+v, %v", result, err)
 	}
 	assertSameDraft(t, f.draft(t, original.PublicationID), got)
-	f.public.calls(t, 0, 0)
+	f.public.calls(t, 1, 0)
 	handle(t, f.service, callback(got, "show"))
 	latest := f.draft(t, original.PublicationID)
 	if latest.State != "pending" || latest.Token != got.Token || latest.Request != got.Request || latest.MessageID <= 0 {
 		t.Fatalf("explicit preview reopening = %+v", latest)
 	}
-	f.public.calls(t, 0, 0)
+	f.public.calls(t, 1, 0)
 }
 
 func TestInstructionCannotBecomeReplacementWhenRewriterMissing(t *testing.T) {
@@ -388,7 +388,7 @@ func TestInstructionCannotBecomeReplacementWhenRewriterMissing(t *testing.T) {
 			}
 			handle(t, f.service, instructionMessage(750, "Добавь пример и сократи пост", promptID))
 			assertSameDraft(t, f.draft(t, d.Request.PublicationID), d)
-			f.public.calls(t, 0, 0)
+			f.public.calls(t, 1, 0)
 		})
 	}
 }
@@ -445,7 +445,7 @@ func TestConcurrentDuplicateInstructionGeneratesOnce(t *testing.T) {
 	if got.Request.ArticleInput != r.result || got.Revision != d.Revision+1 {
 		t.Fatalf("concurrent instruction draft = %+v", got)
 	}
-	f.public.calls(t, 0, 0)
+	f.public.calls(t, 1, 0)
 }
 
 func TestInterruptedRewriteIsNotRegeneratedAfterRestart(t *testing.T) {
@@ -476,5 +476,5 @@ func TestInterruptedRewriteIsNotRegeneratedAfterRestart(t *testing.T) {
 	if got.Request.ArticleInput != r.result || got.Revision != d.Revision+1 {
 		t.Fatalf("recovered draft = %+v", got)
 	}
-	f.public.calls(t, 0, 0)
+	f.public.calls(t, 1, 0)
 }

@@ -10,12 +10,13 @@ import (
 
 var _ publication.ArticleJournal = (*Store)(nil)
 
-const articleStatusQuery = `SELECT id, channel, revision, stage, state, article_path, article_url, message_id, error
+const articleStatusQuery = `SELECT id, channel, revision, stage, state, article_path, article_url, message_id, error,
+	COALESCE((SELECT image_file_id FROM reviews WHERE reviews.id=articles.id),'')
 	FROM articles WHERE id=?`
 
 func scanArticle(row *sql.Row) (publication.ArticleStatus, error) {
 	s := publication.ArticleStatus{Type: "article"}
-	err := row.Scan(&s.PublicationID, &s.ChatID, &s.Revision, &s.Stage, &s.Status, &s.ArticlePath, &s.ArticleURL, &s.MessageID, &s.Error)
+	err := row.Scan(&s.PublicationID, &s.ChatID, &s.Revision, &s.Stage, &s.Status, &s.ArticlePath, &s.ArticleURL, &s.MessageID, &s.Error, &s.ImageFileID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return publication.ArticleStatus{}, publication.Code("publication_not_found")
 	}
@@ -33,9 +34,20 @@ func (s *Store) ArticleStatus(ctx context.Context, id string) (publication.Artic
 // ReserveArticle shares both the ID namespace and the quota with digest creation.
 // The immediate transaction covers both checks and the durable reservation.
 func (s *Store) ReserveArticle(ctx context.Context, id, channel, hash string, formatVersion, hourlyLimit int) (publication.ArticleStatus, error) {
+	return s.reserveArticle(ctx, id, "", channel, hash, formatVersion, hourlyLimit)
+}
+
+func (s *Store) ReserveReviewArticle(ctx context.Context, id, token, channel, hash string, formatVersion, hourlyLimit int) (publication.ArticleStatus, error) {
+	if token == "" {
+		return publication.ArticleStatus{}, publication.Code("invalid_review")
+	}
+	return s.reserveArticle(ctx, id, token, channel, hash, formatVersion, hourlyLimit)
+}
+
+func (s *Store) reserveArticle(ctx context.Context, id, token, channel, hash string, formatVersion, hourlyLimit int) (publication.ArticleStatus, error) {
 	var status publication.ArticleStatus
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
-		if err := requireApprovedReview(ctx, tx, id, hash); err != nil {
+		if err := requireReview(ctx, tx, id, hash, token); err != nil {
 			return err
 		}
 		var existingHash, existingChannel string
@@ -83,6 +95,15 @@ func (s *Store) ReserveArticle(ctx context.Context, id, channel, hash string, fo
 func (s *Store) ClaimArticleStage(ctx context.Context, before publication.ArticleStatus) (bool, error) {
 	var claimed bool
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
+		if before.Stage == publication.AnnouncementStage {
+			var hash string
+			if err := tx.QueryRowContext(ctx, "SELECT sha FROM articles WHERE id=?", before.PublicationID).Scan(&hash); err != nil {
+				return err
+			}
+			if err := requireReview(ctx, tx, before.PublicationID, hash, ""); err != nil {
+				return err
+			}
+		}
 		const claim = `UPDATE articles SET state='publishing', error='', revision=revision+1
 			WHERE id=? AND revision=? AND stage=? AND state=? AND state IN ('pending','failed')`
 		result, err := tx.ExecContext(ctx, claim, before.PublicationID, before.Revision, before.Stage, before.Status)

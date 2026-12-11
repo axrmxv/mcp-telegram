@@ -50,9 +50,9 @@ func Handler(c Config, publications *Publications, health func(context.Context) 
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	instructions := "Preview supplied articles and Telegram posts, then publish after editor confirmation. Keep the same publication ID and exact inputs on retries. Use real URLs. Unknown delivery requires operator reconciliation."
 	if c.ApprovalRequired {
-		instructions = "Preview supplied Telegraph articles and Telegram posts, then call submit_publication_for_review. The appointed editor reviews, edits, approves or rejects in the Telegram bot. Only their approval publishes. publish_publication also submits for review; publish_digest is disabled. Keep the same publication ID and original inputs on retries; never overwrite editor changes. Check get_publication_status. Never bypass needs_review with a new ID."
+		instructions = "Preview supplied articles and Telegram posts, then call submit_publication_for_review. Submission immediately publishes the article on Telegraph and sends only the linked post, with optional image_url, to the appointed editor. Only their approval sends the post to the channel. Article edits update the same public page; rejection does not remove it. publish_publication also submits for review; publish_digest is disabled. Keep the same publication ID and original inputs on retries; never overwrite editor changes. Check get_publication_status. Never bypass needs_review with a new ID."
 	}
-	server := mcp.NewServer(&mcp.Implementation{Name: "mcp-telegram", Version: "0.6.0"}, &mcp.ServerOptions{
+	server := mcp.NewServer(&mcp.Implementation{Name: "mcp-telegram", Version: "0.7.3"}, &mcp.ServerOptions{
 		Logger:       quiet,
 		Instructions: instructions,
 	})
@@ -116,10 +116,11 @@ func registerTools(server *mcp.Server, publications *Publications, channel strin
 		result, err := publications.Digests.Publish(ctx, d)
 		return toolResult(result, err)
 	})
-	articleDescription := "After editor confirmation, publish a Telegraph article and send its Telegram post to the configured channel. Pass exact previewed inputs and a stable publication_id. Check status after interruption. Never bypass needs_review with a new ID."
+	articleDescription := "After editor confirmation, publish a Telegraph article and send its Telegram post to the configured channel. Optional image_url attaches a photo; its caption including the automatic link label must fit 1024 characters. Pass exact previewed inputs and a stable publication_id. Check status after interruption. Never bypass needs_review with a new ID."
 	if approvalRequired {
-		articleDescription = "Submit the article and Telegram post to the appointed Telegram reviewer. Creates no public page or channel post before their button approval. They may edit or reject. Reuse the same publication ID and original inputs on retries; editor changes are preserved."
+		articleDescription = "Immediately publish the article on Telegraph, then send only its linked Telegram post to the appointed reviewer. Optional image_url is a public HTTPS photo URL; the post including the automatic link label must fit 1024 characters with a photo. Button approval sends the post to the channel. Article edits update the same page; rejection leaves the public page intact. Reuse the same publication ID and original inputs on retries; editor changes are preserved."
 	}
+	articleDescription += " Instead of image_url, image_base64 accepts a JPEG/PNG attachment up to 128 KiB as plain base64; it is uploaded directly to Telegram. Alternatively image_file_id reuses a Telegram photo already available to this bot. Use only one image source. Never pass local file paths."
 	publishArticle := func(ctx context.Context, _ *mcp.CallToolRequest, in publication.ArticleRequest) (*mcp.CallToolResult, publication.ArticleStatus, error) {
 		result, err := publications.Articles.PublishArticle(ctx, in)
 		if err != nil {

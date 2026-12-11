@@ -69,13 +69,14 @@ func runConfigured(ctx context.Context, cmd command, out io.Writer, c config.Con
 	if c.TelegraphToken != "" {
 		pages = telegraph.New(client, c.TelegraphToken)
 	}
+	articles := publication.NewArticlePublisher(store, pages, sender, c.Channel, c.PublicationsPerHour)
 	services := &mcpserver.Publications{
 		Digests:  publisher,
-		Articles: publication.NewArticlePublisher(store, pages, sender, c.Channel, c.PublicationsPerHour),
+		Articles: articles,
 	}
 	var reviews *approval.Service
 	if c.ApprovalRequired {
-		reviews = approval.New(store, services.Articles, telegram.NewReviewBot(client, c.BotToken, c.ReviewerID), c.ReviewerID, c.Channel)
+		reviews = approval.New(store, articles, telegram.NewReviewBot(client, c.BotToken, c.ReviewerID), c.ReviewerID, c.Channel)
 		if c.AIEditingEnabled {
 			var models []approval.ModelOption
 			for _, option := range c.AIModels {

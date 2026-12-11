@@ -42,6 +42,7 @@ func TestApprovalMCPContract(t *testing.T) {
 	articles := &reviewArticles{}
 	h := Handler(c, &Publications{Digests: p, Articles: articles}, s.Ping, nil)
 	input := publication.ArticleRequest{PublicationID: "review:mcp:01", ArticleInput: publication.ArticleInput{Title: "Exact title", ArticleText: "First paragraph.\n\nSecond paragraph.", Announcement: "Exact post text."}}
+	input.ImageURL = "https://example.com/image.jpg"
 
 	w := rpc(t, h, c.BearerToken, "initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]string{"name": "review-test", "version": "1"}})
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "submit_publication_for_review") {
@@ -52,7 +53,10 @@ func TestApprovalMCPContract(t *testing.T) {
 		Result struct {
 			Tools []struct {
 				Name        string
-				InputSchema struct{ Properties map[string]any }
+				InputSchema struct {
+					Properties map[string]any
+					Required   []string
+				}
 				Annotations struct {
 					ReadOnlyHint  bool
 					OpenWorldHint *bool
@@ -67,8 +71,11 @@ func TestApprovalMCPContract(t *testing.T) {
 	for _, tool := range listing.Result.Tools {
 		if tool.Name == "submit_publication_for_review" {
 			found = true
-			if tool.Annotations.ReadOnlyHint || tool.Annotations.OpenWorldHint == nil || !*tool.Annotations.OpenWorldHint || len(tool.InputSchema.Properties) != 4 || tool.InputSchema.Properties["publication_id"] == nil {
+			if tool.Annotations.ReadOnlyHint || tool.Annotations.OpenWorldHint == nil || !*tool.Annotations.OpenWorldHint || len(tool.InputSchema.Properties) != 7 || tool.InputSchema.Properties["publication_id"] == nil {
 				t.Fatal("review is an authenticated external write with the article schema", w.Body.String())
+			}
+			if tool.InputSchema.Properties["image_url"] == nil || tool.InputSchema.Properties["image_base64"] == nil || tool.InputSchema.Properties["image_file_id"] == nil || len(tool.InputSchema.Required) != 4 {
+				t.Fatal("image_url must be optional", w.Body.String())
 			}
 		}
 		if tool.Name == "preview_publication" && tool.Annotations.ReadOnlyHint != true {

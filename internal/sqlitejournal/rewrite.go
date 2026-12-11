@@ -115,6 +115,9 @@ func (s *Store) ApplyRewrite(ctx context.Context, editor int64, e approval.Edit,
 		if !running || !valid {
 			return publication.Code("review_changed")
 		}
+		if err := reviseReviewArticle(ctx, tx, in); err != nil {
+			return err
+		}
 		result, err := tx.ExecContext(ctx, `UPDATE reviews SET payload=?,token=?,state='preparing',revision=revision+1,control_message_id=0 WHERE id=? AND editor=? AND token=? AND state='pending'`, string(payload), token, e.PublicationID, editor, e.Token)
 		if err != nil {
 			return err

@@ -56,10 +56,9 @@ func (s *Service) selectedModel(ctx context.Context) (ModelOption, error) {
 	return ModelOption{}, publication.Code("ai_invalid_configuration")
 }
 
-func (s *Service) modelMenu(ctx context.Context) error {
+func (s *Service) modelMenu(ctx context.Context, messageID int64) error {
 	if len(s.models) == 0 {
-		_, err := s.bot.Send(ctx, "Выбор моделей пока не настроен. Для подключения нужен каталог моделей на сервере. Ручная замена текста доступна через /pending.", nil, false)
-		return err
+		return s.menuMessage(ctx, messageID, "Выбор моделей пока не настроен.\n\nРучные правки доступны в разделе «Черновики».", backToMenuButtons())
 	}
 	selected, err := s.selectedModel(ctx)
 	if err != nil {
@@ -73,8 +72,8 @@ func (s *Service) modelMenu(ctx context.Context) error {
 		}
 		buttons = append(buttons, []Button{{label, "model:" + option.ID}})
 	}
-	_, err = s.bot.Send(ctx, "Модель для следующих правок: "+selected.Label+".\nВыберите модель. Тексты черновиков при переключении не меняются.", buttons, false)
-	return err
+	buttons = append(buttons, backToMenuButtons()...)
+	return s.menuMessage(ctx, messageID, "Модель для следующих правок: "+selected.Label+".\n\nВыберите модель. Тексты черновиков при переключении не меняются.", buttons)
 }
 
 func (s *Service) chooseModel(ctx context.Context, c *Callback) error {
@@ -87,7 +86,7 @@ func (s *Service) chooseModel(ctx context.Context, c *Callback) error {
 			return err
 		}
 		_ = s.bot.Answer(ctx, c.ID, "Выбрана модель: "+option.Label)
-		return s.bot.Edit(ctx, c.Message.ID, "Выбрана модель: "+option.Label+".\nСледующие правки будут выполнены этой моделью. Для переключения используйте /model.")
+		return s.modelMenu(ctx, c.Message.ID)
 	}
 	_ = s.bot.Answer(ctx, c.ID, "Эта модель больше недоступна. Откройте /model.")
 	return nil

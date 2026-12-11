@@ -64,7 +64,7 @@ func TestStreamableHTTPContract(t *testing.T) {
 			if tool.Annotations.ReadOnlyHint || tool.Annotations.OpenWorldHint == nil || !*tool.Annotations.OpenWorldHint || tool.Meta["securitySchemes"] == nil {
 				t.Fatal("invalid article publishing metadata", w.Body.String())
 			}
-			if len(tool.InputSchema.Properties) != 4 || tool.InputSchema.Properties["publication_id"] == nil || tool.OutputSchema.Properties["message_id"] == nil {
+			if len(tool.InputSchema.Properties) != 7 || tool.InputSchema.Properties["publication_id"] == nil || tool.OutputSchema.Properties["message_id"] == nil {
 				t.Fatal("invalid article publishing schemas", w.Body.String())
 			}
 		}
@@ -72,7 +72,7 @@ func TestStreamableHTTPContract(t *testing.T) {
 			if !tool.Annotations.ReadOnlyHint || tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint || tool.Meta["securitySchemes"] == nil {
 				t.Fatal("invalid preview metadata", w.Body.String())
 			}
-			if len(tool.InputSchema.Properties) != 3 || len(tool.OutputSchema.Properties) != 4 || tool.OutputSchema.Properties["chat_id"] == nil {
+			if len(tool.InputSchema.Properties) != 6 || len(tool.OutputSchema.Properties) != 6 || tool.OutputSchema.Properties["chat_id"] == nil {
 				t.Fatal("invalid preview schemas", w.Body.String())
 			}
 		}

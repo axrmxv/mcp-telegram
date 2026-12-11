@@ -43,7 +43,7 @@ func TestAnnouncementLinksOnlyFinalCaptionInUTF16(t *testing.T) {
 		}
 		return response(200, `{"ok":true,"result":{"message_id":18,"chat":{"id":-100123456,"type":"channel"}}}`), nil
 	})}, testToken, testChannel)
-	id, err := client.SendAnnouncement(context.Background(), text, pageURL)
+	id, err := client.SendAnnouncement(context.Background(), text, pageURL, "")
 	if id != 18 || err != nil || calls != 1 {
 		t.Fatal(id, err, calls)
 	}

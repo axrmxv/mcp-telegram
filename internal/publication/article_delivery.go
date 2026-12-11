@@ -43,6 +43,7 @@ type ArticleStatus struct {
 	Error         string       `json:"error,omitempty"`
 	NextAction    string       `json:"next_action"`
 	Revision      int64        `json:"-"`
+	ImageFileID   string       `json:"-"`
 }
 
 func (s ArticleStatus) Action() string {
@@ -70,6 +71,7 @@ type ArticleOutcome struct {
 
 type ArticleJournal interface {
 	ReserveArticle(ctx context.Context, id, channel, hash string, formatVersion, hourlyLimit int) (ArticleStatus, error)
+	ReserveReviewArticle(ctx context.Context, id, token, channel, hash string, formatVersion, hourlyLimit int) (ArticleStatus, error)
 	ArticleStatus(context.Context, string) (ArticleStatus, error)
 	ClaimArticleStage(context.Context, ArticleStatus) (bool, error)
 	FinishArticleStage(context.Context, string, ArticleStage, ArticleOutcome) error
@@ -77,10 +79,11 @@ type ArticleJournal interface {
 
 type PageCreator interface {
 	CreatePage(ctx context.Context, title string, content []byte) (path, url string, err error)
+	EditPage(ctx context.Context, path, title string, content []byte) (string, string, error)
 }
 
 type AnnouncementSender interface {
-	SendAnnouncement(ctx context.Context, text, url string) (int64, error)
+	SendAnnouncement(ctx context.Context, text, url, image string) (int64, error)
 }
 
 type ArticlePublisher struct {
@@ -105,6 +108,19 @@ func (p *ArticlePublisher) ArticleStatus(ctx context.Context, id string) (Articl
 // PublishArticle uses a durable claim for each external write. A losing caller
 // reads status once, and never issues the competing request itself.
 func (p *ArticlePublisher) PublishArticle(ctx context.Context, in ArticleRequest) (ArticleStatus, error) {
+	return p.deliverArticle(ctx, in, "")
+}
+
+// PrepareArticle creates or updates only the Telegraph page of the saved review.
+// The journal verifies its current token and payload; this cannot send to a channel.
+func (p *ArticlePublisher) PrepareArticle(ctx context.Context, in ArticleRequest, token string) (ArticleStatus, error) {
+	if token == "" {
+		return ArticleStatus{}, Code("invalid_review")
+	}
+	return p.deliverArticle(ctx, in, token)
+}
+
+func (p *ArticlePublisher) deliverArticle(ctx context.Context, in ArticleRequest, token string) (ArticleStatus, error) {
 	if !ValidID(in.PublicationID) {
 		return ArticleStatus{}, Code("invalid_publication_id")
 	}
@@ -112,25 +128,33 @@ func (p *ArticlePublisher) PublishArticle(ctx context.Context, in ArticleRequest
 	if err != nil {
 		return ArticleStatus{}, err
 	}
-	if p.pages == nil || p.sender == nil {
+	if p.pages == nil || (token == "" && p.sender == nil) {
 		return ArticleStatus{}, Code("article_publishing_not_configured")
 	}
 	content, err := preview.TelegraphContent()
 	if err != nil {
 		return ArticleStatus{}, err
 	}
-	// Hash the caller's three raw fields before rendering or newline normalization.
+	// Omitting an empty image preserves the identity of pre-image journal entries.
 	raw, err := json.Marshal(in.ArticleInput)
 	if err != nil {
 		return ArticleStatus{}, err
 	}
 	hash := sha256.Sum256(raw)
 	const formatVersion = 1
-	status, err := p.journal.ReserveArticle(ctx, in.PublicationID, p.channel, hex.EncodeToString(hash[:]), formatVersion, p.hourlyLimit)
+	var status ArticleStatus
+	if token == "" {
+		status, err = p.journal.ReserveArticle(ctx, in.PublicationID, p.channel, hex.EncodeToString(hash[:]), formatVersion, p.hourlyLimit)
+	} else {
+		status, err = p.journal.ReserveReviewArticle(ctx, in.PublicationID, token, p.channel, hex.EncodeToString(hash[:]), formatVersion, p.hourlyLimit)
+	}
 	if err != nil {
 		return ArticleStatus{}, err
 	}
 	for status.Status == ArticlePending || status.Status == ArticleFailed {
+		if token != "" && status.Stage != PageStage {
+			return status, nil
+		}
 		if err := ctx.Err(); err != nil {
 			return ArticleStatus{}, err
 		}
@@ -165,11 +189,17 @@ func (p *ArticlePublisher) PublishArticle(ctx context.Context, in ArticleRequest
 func (p *ArticlePublisher) callStage(ctx context.Context, status ArticleStatus, preview ArticlePreview, content []byte) ArticleOutcome {
 	switch status.Stage {
 	case PageStage:
-		path, pageURL, err := p.pages.CreatePage(ctx, preview.Title, content)
+		var path, pageURL string
+		var err error
+		if status.ArticlePath == "" {
+			path, pageURL, err = p.pages.CreatePage(ctx, preview.Title, content)
+		} else {
+			path, pageURL, err = p.pages.EditPage(ctx, status.ArticlePath, preview.Title, content)
+		}
 		if err != nil {
 			return articleFailure(err)
 		}
-		if !ValidArticlePage(path, pageURL) {
+		if !ValidArticlePage(path, pageURL) || (status.ArticlePath != "" && path != status.ArticlePath) {
 			return ArticleOutcome{State: ArticleNeedsReview, Error: "invalid_page_receipt"}
 		}
 		return ArticleOutcome{State: ArticlePublished, Path: path, URL: pageURL}
@@ -177,7 +207,11 @@ func (p *ArticlePublisher) callStage(ctx context.Context, status ArticleStatus, 
 		if !ValidArticlePage(status.ArticlePath, status.ArticleURL) {
 			return ArticleOutcome{State: ArticleNeedsReview, Error: "invalid_saved_page"}
 		}
-		id, err := p.sender.SendAnnouncement(ctx, preview.Announcement, status.ArticleURL)
+		photo := preview.PhotoSource()
+		if photo != "" && status.ImageFileID != "" {
+			photo = status.ImageFileID
+		}
+		id, err := p.sender.SendAnnouncement(ctx, preview.Announcement, status.ArticleURL, photo)
 		if err != nil {
 			return articleFailure(err)
 		}

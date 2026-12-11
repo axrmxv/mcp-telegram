@@ -33,7 +33,11 @@ func (a *articleAdapters) CreatePage(ctx context.Context, title string, content 
 	return pagePath, pageURL, nil
 }
 
-func (a *articleAdapters) SendAnnouncement(ctx context.Context, text, url string) (int64, error) {
+func (a *articleAdapters) EditPage(ctx context.Context, path, title string, content []byte) (string, string, error) {
+	panic("unexpected page update")
+}
+
+func (a *articleAdapters) SendAnnouncement(ctx context.Context, text, url, image string) (int64, error) {
 	a.messages.Add(1)
 	a.announcement = text
 	if url != pageURL || !strings.HasSuffix(text, "\n\n"+publication.ArticleLinkLabel) {

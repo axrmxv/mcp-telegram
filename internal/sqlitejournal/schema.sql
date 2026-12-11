@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS articles (
     article_url TEXT NOT NULL DEFAULT '',
     message_id INTEGER NOT NULL DEFAULT 0,
     error TEXT NOT NULL DEFAULT '',
-    CHECK ((stage = 'telegraph' AND article_path = '' AND article_url = '') OR
+    CHECK ((stage = 'telegraph' AND ((article_path = '' AND article_url = '') OR (article_path <> '' AND article_url <> ''))) OR
            (stage = 'telegram' AND article_path <> '' AND article_url <> '')),
     CHECK ((state = 'published' AND stage = 'telegram' AND message_id > 0) OR
            (state <> 'published' AND message_id = 0))
@@ -25,11 +25,12 @@ CREATE TABLE IF NOT EXISTS reviews (
  editor INTEGER NOT NULL CHECK(editor > 0), token TEXT NOT NULL UNIQUE,
  state TEXT NOT NULL CHECK(state IN ('preparing','pending','delivery_unknown','approved','rejected')),
  revision INTEGER NOT NULL DEFAULT 1, control_message_id INTEGER NOT NULL DEFAULT 0,
- finished INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL
+ finished INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL,
+ image_file_id TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS review_edits (
  editor INTEGER PRIMARY KEY, review_id TEXT NOT NULL REFERENCES reviews(id), token TEXT NOT NULL,
- field TEXT NOT NULL CHECK(field IN ('post','article','title','instruction')), prompt_id INTEGER NOT NULL CHECK(prompt_id > 0)
+ field TEXT NOT NULL CHECK(field IN ('post','article','title','instruction','image')), prompt_id INTEGER NOT NULL CHECK(prompt_id > 0)
 );
 CREATE TABLE IF NOT EXISTS review_rewrites (
  editor INTEGER NOT NULL CHECK(editor > 0), message_id INTEGER NOT NULL CHECK(message_id > 0),

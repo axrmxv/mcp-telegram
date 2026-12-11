@@ -4,7 +4,6 @@ package telegram
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -30,10 +29,20 @@ func (t *Client) Send(ctx context.Context, text string) (int64, error) {
 }
 
 // SendAnnouncement links the final caption produced by PreviewArticle.
-func (t *Client) SendAnnouncement(ctx context.Context, text, pageURL string) (int64, error) {
+func (t *Client) SendAnnouncement(ctx context.Context, text, pageURL, image string) (int64, error) {
+	method, payload, err := announcementPayload(text, pageURL, image)
+	if err != nil {
+		return 0, err
+	}
+	payload["chat_id"] = t.channel
+	return t.send(ctx, method, payload)
+}
+
+// Used for both the private preview and the approved channel post.
+func announcementPayload(text, pageURL, image string) (string, map[string]any, error) {
 	label := publication.ArticleLinkLabel
 	if !strings.HasSuffix(text, "\n\n"+label) || pageURL == "" {
-		return 0, &publication.SendFailure{Outcome: publication.PartFailed, Code: "invalid_telegram_announcement"}
+		return "", nil, &publication.SendFailure{Outcome: publication.PartFailed, Code: "invalid_telegram_announcement"}
 	}
 	entity := messageEntity{
 		Type:   "text_link",
@@ -41,7 +50,10 @@ func (t *Client) SendAnnouncement(ctx context.Context, text, pageURL string) (in
 		Length: utf16Length(label),
 		URL:    pageURL,
 	}
-	return t.sendMessage(ctx, text, []messageEntity{entity})
+	if image != "" {
+		return "sendPhoto", map[string]any{"photo": image, "caption": text, "caption_entities": []messageEntity{entity}}, nil
+	}
+	return "sendMessage", map[string]any{"text": text, "entities": []messageEntity{entity}, "link_preview_options": previewOptions{IsDisabled: true}}, nil
 }
 
 func utf16Length(text string) int {
@@ -53,17 +65,21 @@ func utf16Length(text string) int {
 }
 
 func (t *Client) sendMessage(ctx context.Context, text string, entities []messageEntity) (int64, error) {
-	payload, err := json.Marshal(sendMessageRequest{
+	return t.send(ctx, "sendMessage", sendMessageRequest{
 		ChatID: t.channel, Text: text, Entities: entities, LinkPreviewOptions: previewOptions{IsDisabled: true},
 	})
+}
+
+func (t *Client) send(ctx context.Context, method string, data any) (int64, error) {
+	payload, contentType, err := encodePayload(data)
 	if err != nil {
 		return 0, &publication.SendFailure{Outcome: publication.PartFailed, Code: "invalid_telegram_payload"}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.telegram.org/bot"+t.token+"/sendMessage", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.telegram.org/bot"+t.token+"/"+method, bytes.NewReader(payload))
 	if err != nil {
 		return 0, &publication.SendFailure{Outcome: publication.PartFailed, Code: "invalid_telegram_configuration"}
 	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", contentType)
 	resp, err := t.client.Do(req)
 	if err != nil {
 		// Only a failed dial proves no request reached Telegram. Never expose the URL.

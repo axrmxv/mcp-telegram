@@ -9,7 +9,6 @@ import (
 	"log"
 	"strings"
 	"time"
-	"unicode/utf16"
 
 	"mcp-telegram/internal/publication"
 )
@@ -59,7 +58,7 @@ func (s *Service) PublishArticle(ctx context.Context, in publication.ArticleRequ
 			return s.ArticleStatus(readCtx, in.PublicationID)
 		}
 	}
-	// Only an editor-approved, immutable revision may be retried via MCP.
+	// Only an editor-approved revision may deliver a channel post via MCP.
 	if d.State == "approved" {
 		return s.publish(ctx, d)
 	}
@@ -77,13 +76,21 @@ func (s *Service) ArticleStatus(ctx context.Context, id string) (publication.Art
 	if err != nil {
 		return publication.ArticleStatus{}, err
 	}
-	if d.State == "approved" {
-		result, e := s.publisher.ArticleStatus(ctx, id)
-		if !errors.Is(e, publication.Code("publication_not_found")) {
-			return result, e
+	page, pageErr := s.publisher.ArticleStatus(ctx, id)
+	if pageErr != nil && !errors.Is(pageErr, publication.Code("publication_not_found")) {
+		return publication.ArticleStatus{}, pageErr
+	}
+	if pageErr == nil && d.State == "approved" {
+		return page, nil
+	}
+	if pageErr == nil && page.Stage == publication.PageStage && d.State != "rejected" {
+		if page.Status == publication.ArticleFailed || page.Status == publication.ArticlePending {
+			page.NextAction = "open_draft_in_bot"
 		}
+		return page, nil
 	}
 	status := publication.ArticleStatus{PublicationID: id, Type: "article", Stage: "review", ChatID: s.channel, Status: "awaiting_approval", NextAction: "approve_or_edit_in_telegram"}
+	status.ArticlePath, status.ArticleURL = page.ArticlePath, page.ArticleURL
 	switch d.State {
 	case "preparing":
 		status.Status = "review_sending"
@@ -112,16 +119,40 @@ func (s *Service) deliver(ctx context.Context, d Draft) error {
 	if err != nil {
 		return err
 	}
-	texts := []string{fmt.Sprintf("На согласовании · версия %d\nСтатья: %s\nКанал: %s\n\n%s", d.Revision, d.Request.Title, s.channel, d.Request.ArticleText), "Пост для Telegram:\n\n" + preview.Announcement}
-	var messageID int64
-	for _, text := range texts {
-		for _, part := range splitText(text) {
-			if _, err = s.bot.Send(ctx, part, nil, false); err != nil {
-				break
-			}
+	page, err := s.publisher.PrepareArticle(ctx, d.Request, d.Token)
+	if err != nil || page.Stage != publication.AnnouncementStage || page.Status != publication.ArticlePending {
+		save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if saved := s.journal.DeliverReview(save, d.Request.PublicationID, d.Token, 0, true); saved != nil {
+			return saved
 		}
+		code := page.Error
 		if err != nil {
-			break
+			code = publication.SafeError(err)
+		}
+		text := "Не удалось подготовить статью Telegraph: " + code + ". Пост в канал не отправлен. Откройте черновик через /pending для повтора."
+		if page.Status == publication.ArticleNeedsReview || page.Status == publication.ArticlePublishing {
+			text = "Результат подготовки статьи Telegraph требует проверки оператором. Пост в канал не отправлен. Повтор с новым ID может создать дубль."
+		}
+		_, notifyErr := s.bot.Send(ctx, text, nil, false)
+		// The failure is now durable and the editor has an explicit retry path.
+		// Consume this callback even for configuration/quota errors: replaying it
+		// would repeatedly notify the editor and retry page preparation.
+		return notifyErr
+	}
+	var messageID int64
+	image := preview.PhotoSource()
+	if image != "" && d.ImageFileID != "" {
+		image = d.ImageFileID
+	}
+	fileID, err := s.bot.SendPost(ctx, preview.Announcement, page.ArticleURL, image)
+	if err == nil && image != "" {
+		if fileID == "" {
+			err = publication.Code("invalid_review_response")
+		} else {
+			save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			err = s.journal.SaveReviewImage(save, d.Request.PublicationID, d.Token, fileID)
+			cancel()
 		}
 	}
 	if err == nil {
@@ -129,8 +160,9 @@ func (s *Service) deliver(ctx context.Context, d Draft) error {
 		if s.rewriter != nil {
 			buttons = append(buttons, []Button{{"Правки словами", "rewrite:" + d.Token}})
 		}
-		buttons = append(buttons, []Button{{"Заменить пост", "post:" + d.Token}, {"Заменить статью", "article:" + d.Token}}, []Button{{"Заменить заголовок", "title:" + d.Token}})
-		messageID, err = s.bot.Send(ctx, fmt.Sprintf("%s\nВерсия %d. Опубликовать показанные статью и пост?", d.Request.Title, d.Revision), buttons, false)
+		buttons = append(buttons, []Button{{"Изменить пост", "post:" + d.Token}, {"Изменить статью", "article:" + d.Token}}, []Button{{"Изменить заголовок", "title:" + d.Token}, {"Изменить картинку", "image:" + d.Token}})
+		buttons = append(buttons, []Button{{"☰ Меню", "menu:open"}})
+		messageID, err = s.bot.Send(ctx, fmt.Sprintf("%s\nКанал: %s\nВерсия %d. Опубликовать этот пост в канале? Статья уже доступна по ссылке в посте.", d.Request.Title, s.channel, d.Revision), buttons, false)
 	}
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -190,6 +222,12 @@ func (s *Service) callback(ctx context.Context, c *Callback) error {
 		_ = s.bot.Answer(ctx, c.ID, "Недоступно")
 		return nil
 	}
+	if strings.HasPrefix(c.Data, "menu:") {
+		if c.Message.ID <= 0 {
+			return s.bot.Answer(ctx, c.ID, "Откройте меню командой /menu.")
+		}
+		return s.menuCallback(ctx, c)
+	}
 	if strings.HasPrefix(c.Data, "model:") {
 		return s.chooseModel(ctx, c)
 	}
@@ -211,8 +249,12 @@ func (s *Service) callback(ctx context.Context, c *Callback) error {
 	}
 	if action == "show" {
 		_ = s.bot.Answer(ctx, c.ID, "Открываю черновик")
-		if d.State == "pending" || d.State == "delivery_unknown" {
-			return s.deliver(ctx, d)
+		opened, claimed, err := s.journal.ReopenReview(ctx, token)
+		if err != nil {
+			return err
+		}
+		if claimed {
+			return s.deliver(ctx, opened)
 		}
 		return nil
 	}
@@ -250,8 +292,8 @@ func (s *Service) callback(ctx context.Context, c *Callback) error {
 			return nil
 		}
 		_ = s.bot.Answer(ctx, c.ID, "Отклонено")
-		_ = s.bot.Edit(ctx, next.MessageID, "Отклонено. Ничего не опубликовано.\n"+next.Request.Title)
-	case "rewrite", "post", "article", "title":
+		_ = s.bot.Edit(ctx, next.MessageID, "Отклонено. Пост в канал не отправлен. Статья остаётся доступной в Telegraph.\n"+next.Request.Title)
+	case "rewrite", "post", "article", "title", "image":
 		if d.State != "pending" {
 			_ = s.bot.Answer(ctx, c.ID, "Правки доступны только до согласования.")
 			return nil
@@ -261,14 +303,11 @@ func (s *Service) callback(ctx context.Context, c *Callback) error {
 			return nil
 		}
 		_ = s.bot.Answer(ctx, c.ID, "Ответьте на запрос бота")
-		label := map[string]string{"post": "поста", "article": "статьи", "title": "заголовка"}[action]
-		promptText := "Пришлите полный новый текст " + label + " ответом на это сообщение. Без служебной подписи «Пост для Telegram» и ссылки «Читать статью»: ссылку добавляет бот. Для длинной статьи можно отправить UTF-8 файл .txt. /cancel — отмена."
 		field := action
 		if action == "rewrite" {
 			field = "instruction"
-			promptText = "Опишите, что изменить в посте, статье или заголовке, ответом на это сообщение. Например: «сократи пост вдвое» или «добавь в статью абзац о согласовании». Я подготовлю новую версию для проверки. /cancel — отмена."
 		}
-		prompt, e := s.bot.Send(ctx, promptText, nil, true)
+		prompt, e := s.bot.Send(ctx, editPrompt(action), nil, true)
 		if e != nil {
 			return e
 		}
@@ -282,45 +321,40 @@ func (s *Service) callback(ctx context.Context, c *Callback) error {
 	return nil
 }
 
-const helpText = "Согласование публикаций\n\n/pending — черновики, ожидающие решения\n/status — состояние сервера и очередь\n/cancel — отменить ввод правок\n/help — эта справка\n\nОткройте черновик, проверьте статью и пост. Кнопки позволяют заменить пост, статью или заголовок. После правок бот покажет новую версию. Только кнопка «Опубликовать» создаёт статью Telegraph и сообщение в канале. «Отклонить» отменяет выпуск."
-
 func (s *Service) message(ctx context.Context, m *Message) error {
 	command := strings.TrimSpace(m.Text)
+	// Accept legacy reply-keyboard labels until /start removes that keyboard.
+	if m.Document == nil && len(m.Photo) == 0 {
+		switch command {
+		case MenuPending:
+			command = "/pending"
+		case MenuModel:
+			command = "/model"
+		case MenuStatus:
+			command = "/status"
+		case MenuHelp:
+			command = "/help"
+		case MenuCancel:
+			command = "/cancel"
+		}
+	}
 	switch {
 	case command == "/model" || command == "/models":
-		return s.modelMenu(ctx)
-	case command == "/start" || strings.HasPrefix(command, "/start ") || command == "/help":
-		text := helpText
-		if s.rewriter != nil {
-			text += "\n\nПравки словами: нажмите кнопку у черновика и опишите изменения. Если черновик один, можно просто написать «сократи пост» или «добавь абзац в статью». /model — выбор модели для правок. Бот предложит новую версию; для публикации её нужно согласовать заново. Кнопки «Заменить» принимают полный готовый текст."
+		return s.showMenu(ctx, "model", 0)
+	case command == "/start" || strings.HasPrefix(command, "/start "):
+		// ReplyKeyboardRemove and InlineKeyboardMarkup cannot be combined.
+		if _, err := s.bot.Send(ctx, "Бот согласования публикаций.\n\nЗдесь можно проверить черновики, внести правки и согласовать отправку в канал.", nil, false); err != nil {
+			return err
 		}
-		_, err := s.bot.Send(ctx, text, nil, false)
-		return err
+		return s.showMenu(ctx, "home", 0)
+	case command == "/menu":
+		return s.showMenu(ctx, "home", 0)
+	case command == "/help":
+		return s.showMenu(ctx, "help", 0)
 	case command == "/cancel":
-		if err := s.journal.CancelEdit(ctx, s.editor); err != nil {
-			return err
-		}
-		_, err := s.bot.Send(ctx, "Ввод правок отменён. Черновик не изменён.", nil, false)
-		return err
+		return s.showMenu(ctx, "cancel", 0)
 	case command == "/pending" || command == "/status":
-		drafts, err := s.journal.ListReviews(ctx, s.editor, false)
-		if err != nil {
-			return err
-		}
-		text := fmt.Sprintf("Бот работает. На согласовании: %d.\nВыберите черновик:", len(drafts))
-		if len(drafts) == 0 {
-			text = "Бот работает. Черновиков на согласовании нет."
-		}
-		var buttons [][]Button
-		for _, d := range drafts {
-			title := []rune(d.Request.Title)
-			if len(title) > 45 {
-				title = title[:45]
-			}
-			buttons = append(buttons, []Button{{fmt.Sprintf("%s · v%d", string(title), d.Revision), "show:" + d.Token}})
-		}
-		_, err = s.bot.Send(ctx, text, buttons, false)
-		return err
+		return s.showMenu(ctx, strings.TrimPrefix(command, "/"), 0)
 	}
 	if m.ID > 0 {
 		state, err := s.journal.RewriteState(ctx, s.editor, m.ID)
@@ -345,14 +379,14 @@ func (s *Service) message(ctx context.Context, m *Message) error {
 		return s.rewrite(ctx, m, edit)
 	}
 	if m.Reply == nil || m.Reply.ID != edit.PromptID {
-		_, err = s.bot.Send(ctx, "Отправьте новый текст ответом на сообщение с запросом правки. /cancel — отмена.", nil, false)
+		_, err = s.bot.Send(ctx, "Отправьте ответ на сообщение с запросом правки. Для картинки можно отправить фотографию или HTTPS-ссылку.\n\n/cancel — отмена.", nil, false)
 		return err
 	}
 	if edit.Field == "instruction" {
 		return s.rewrite(ctx, m, edit)
 	}
 	text := m.Text
-	if m.Document != nil {
+	if m.Document != nil && edit.Field != "image" {
 		text, err = s.bot.ReadTextFile(ctx, *m.Document)
 		if err != nil {
 			_, sendErr := s.bot.Send(ctx, "Не удалось прочитать файл. Нужен UTF-8 .txt размером до 96 КиБ. Попробуйте ещё раз.", nil, false)
@@ -365,6 +399,19 @@ func (s *Service) message(ctx context.Context, m *Message) error {
 	}
 	input := d.Request
 	switch edit.Field {
+	case "image":
+		input.ImageURL, input.ImageBase64, input.ImageFileID = "", "", ""
+		switch {
+		case len(m.Photo) > 0 && m.LargestPhotoFileID() != "":
+			input.ImageFileID = m.LargestPhotoFileID()
+		case len(m.Photo) == 0 && m.Document == nil && strings.TrimSpace(text) != "":
+			if strings.TrimSpace(text) != "-" {
+				input.ImageURL = strings.TrimSpace(text)
+			}
+		default:
+			_, err := s.bot.Send(ctx, "Картинка пока не изменена. Если отправляете файл, выберите в Telegram отправку как фото.\n\n"+imageEditPrompt, nil, false)
+			return err
+		}
 	case "post":
 		input.Announcement = text
 	case "article":
@@ -375,7 +422,13 @@ func (s *Service) message(ctx context.Context, m *Message) error {
 		return publication.Code("invalid_edit_field")
 	}
 	if _, err = publication.PreviewArticle(input.ArticleInput); err != nil {
-		_, sendErr := s.bot.Send(ctx, "Текст не принят: "+publication.SafeError(err)+". Исправьте его и ответьте снова.", nil, false)
+		message := "Изменение не принято: " + publication.SafeError(err) + ".\n\nИсправьте ответ и отправьте его снова.\n/cancel — отмена."
+		if errors.Is(err, publication.Code("photo_caption_too_long")) {
+			message = "Пост слишком длинный для картинки.\n\nСократите его до 1024 символов вместе со ссылкой «Читать статью».\n\n1. Отмените текущую правку: /cancel.\n2. Нажмите «Изменить пост» и сократите текст.\n3. Снова нажмите «Изменить картинку» и отправьте фото.\n\nЧерновик пока не изменён."
+		} else if errors.Is(err, publication.Code("invalid_image_url")) {
+			message = "Не удалось принять ссылку. Нужна публичная HTTPS-ссылка на картинку.\n\nМожно просто отправить фотографию ответом на запрос бота.\n\n/cancel — отмена."
+		}
+		_, sendErr := s.bot.Send(ctx, message, nil, false)
 		return sendErr
 	}
 	updated, err := s.journal.ReplaceReview(ctx, s.editor, edit, input, newToken())
@@ -387,7 +440,7 @@ func (s *Service) message(ctx context.Context, m *Message) error {
 	if err != nil {
 		return err
 	}
-	_ = s.bot.Edit(ctx, d.MessageID, "Версия заменена. Используйте новые кнопки согласования.\n"+d.Request.Title)
+	_ = s.bot.Edit(ctx, d.MessageID, "Версия изменена. Используйте новые кнопки согласования.\n"+d.Request.Title)
 	return s.deliver(ctx, updated)
 }
 
@@ -453,22 +506,4 @@ func notificationError(err error) bool {
 		return true
 	}
 	return false
-}
-
-func splitText(text string) []string {
-	var parts []string
-	start, units := 0, 0
-	for i, r := range text {
-		n := utf16.RuneLen(r)
-		if units+n > 3800 {
-			parts = append(parts, text[start:i])
-			start = i
-			units = 0
-		}
-		units += n
-	}
-	if start < len(text) {
-		parts = append(parts, text[start:])
-	}
-	return parts
 }

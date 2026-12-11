@@ -65,9 +65,7 @@ func TestReviewSendUsesDesignatedPrivateChatAndLiteralText(t *testing.T) {
 						t.Fatal("reply was not bound to the prompt")
 					}
 				case "plain":
-					if body["reply_markup"] != nil {
-						t.Fatal("unexpected keyboard")
-					}
+					assertKeyboardRemoved(t, body["reply_markup"])
 				}
 				return reviewResponse(reviewMessage(42)), nil
 			})}, testToken, reviewEditor)
@@ -121,21 +119,27 @@ func TestReviewMenuAndCompletionUseAssignedEditor(t *testing.T) {
 		methods = append(methods, method)
 		switch method {
 		case "setMyCommands":
+			if body["scope"].(map[string]any)["type"] != "default" {
+				t.Fatal("commands are not global", body)
+			}
+			var names []string
+			for _, item := range body["commands"].([]any) {
+				command := item.(map[string]any)
+				names = append(names, command["command"].(string))
+				if command["description"] == "" {
+					t.Fatal("command has no description")
+				}
+			}
+			if strings.Join(names, ",") != "start,menu,pending,model,status,help,cancel" {
+				t.Fatal("missing global commands", names)
+			}
+		case "deleteMyCommands":
 			scope := body["scope"].(map[string]any)
 			if scope["type"] != "chat" || scope["chat_id"] != float64(reviewEditor) {
 				t.Fatal("menu not scoped to editor", scope)
 			}
-			commands := map[string]bool{}
-			for _, command := range body["commands"].([]any) {
-				commands[command.(map[string]any)["command"].(string)] = true
-			}
-			for _, required := range []string{"start", "pending", "model", "status", "cancel", "help"} {
-				if !commands[required] {
-					t.Fatal("missing command", required)
-				}
-			}
 		case "setChatMenuButton":
-			if body["chat_id"] != float64(reviewEditor) || body["menu_button"].(map[string]any)["type"] != "commands" {
+			if body["chat_id"] != float64(reviewEditor) || body["menu_button"].(map[string]any)["type"] != "default" {
 				t.Fatal(body)
 			}
 		case "answerCallbackQuery":
@@ -164,8 +168,26 @@ func TestReviewMenuAndCompletionUseAssignedEditor(t *testing.T) {
 	if err := bot.Edit(t.Context(), 42, "Опубликовано"); err != nil {
 		t.Fatal(err)
 	}
-	if len(methods) != 4 {
+	if strings.Join(methods, ",") != "setMyCommands,deleteMyCommands,setChatMenuButton,answerCallbackQuery,editMessageText" {
 		t.Fatal(methods)
+	}
+}
+
+func assertKeyboardRemoved(t *testing.T, value any) {
+	t.Helper()
+	markup, ok := value.(map[string]any)
+	if !ok || markup["remove_keyboard"] != true || len(markup) != 1 {
+		t.Fatal("obsolete reply keyboard was not removed", value)
+	}
+}
+
+func TestPhotoReplyIsDecodedFromPolling(t *testing.T) {
+	bot := NewReviewBot(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return response(200, `{"ok":true,"result":[{"update_id":919,"message":{"message_id":44,"from":{"id":123456789},"chat":{"id":123456789,"type":"private"},"reply_to_message":{"message_id":43},"photo":[{"file_id":"largest","width":1080,"height":720},{"file_id":"small","width":90,"height":60}]}}]}`), nil
+	})}, testToken, reviewEditor)
+	updates, err := bot.Poll(t.Context(), 919)
+	if err != nil || len(updates) != 1 || updates[0].Message.Reply.ID != 43 || updates[0].Message.LargestPhotoFileID() != "largest" {
+		t.Fatal(updates, err)
 	}
 }
 

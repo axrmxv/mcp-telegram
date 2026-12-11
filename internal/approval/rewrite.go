@@ -12,7 +12,7 @@ import (
 )
 
 func (s *Service) unpromptedRewrite(ctx context.Context, m *Message) error {
-	if s.rewriter == nil || strings.HasPrefix(strings.TrimSpace(m.Text), "/") || m.Document != nil || m.ID <= 0 {
+	if s.rewriter == nil || strings.HasPrefix(strings.TrimSpace(m.Text), "/") || m.Document != nil || len(m.Photo) > 0 || m.ID <= 0 {
 		_, err := s.bot.Send(ctx, "Выберите черновик через /pending и нажмите кнопку правки. Справка: /help.", nil, false)
 		return err
 	}
@@ -37,7 +37,7 @@ func (s *Service) unpromptedRewrite(ctx context.Context, m *Message) error {
 
 func (s *Service) rewrite(ctx context.Context, m *Message, edit Edit) error {
 	if s.rewriter == nil {
-		_, err := s.bot.Send(ctx, "Правки словами пока не подключены. Используйте /cancel и кнопки «Заменить», чтобы прислать готовый текст.", nil, false)
+		_, err := s.bot.Send(ctx, "Правки словами пока не подключены.\n\nИспользуйте /cancel и кнопки «Изменить», чтобы прислать готовый текст.", nil, false)
 		return err
 	}
 	model, err := s.selectedModel(ctx)
@@ -45,8 +45,8 @@ func (s *Service) rewrite(ctx context.Context, m *Message, edit Edit) error {
 		return err
 	}
 	instruction := strings.TrimSpace(m.Text)
-	if m.ID <= 0 || m.Document != nil || instruction == "" || !utf8.ValidString(instruction) || utf8.RuneCountInString(instruction) > 4000 || strings.HasPrefix(instruction, "/") {
-		_, err := s.bot.Send(ctx, "Пришлите инструкцию обычным текстом до 4000 символов. Например: «сократи пост, сохрани главную мысль». /cancel — отмена.", nil, false)
+	if m.ID <= 0 || m.Document != nil || len(m.Photo) > 0 || instruction == "" || !utf8.ValidString(instruction) || utf8.RuneCountInString(instruction) > 4000 || strings.HasPrefix(instruction, "/") {
+		_, err := s.bot.Send(ctx, "Пришлите инструкцию обычным текстом до 4000 символов.\n\nНапример: «сократи пост, сохрани главную мысль».\n\n/cancel — отмена.", nil, false)
 		return err
 	}
 	d, err := s.journal.Review(ctx, edit.PublicationID)
@@ -83,6 +83,10 @@ func (s *Service) rewrite(ctx context.Context, m *Message, edit Edit) error {
 	if ctx.Err() != nil {
 		return s.rewriteFailed(ctx, m.ID, "ai_cancelled")
 	}
+	// Text models cannot add, replace or remove the reviewed picture.
+	result.ImageURL = d.Request.ImageURL
+	result.ImageBase64 = d.Request.ImageBase64
+	result.ImageFileID = d.Request.ImageFileID
 	if _, err = publication.PreviewArticle(result); err != nil {
 		return s.rewriteFailed(ctx, m.ID, "ai_invalid_output")
 	}
