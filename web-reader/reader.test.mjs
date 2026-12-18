@@ -32,6 +32,8 @@ async function fixture(t) {
     window.calls = [];
     window.channel = channel;
     window.messages = data;
+    window.groupMessages = [message(1, 89, { peer_id: chat })];
+    window.users = [];
     window.rootScope = { myId: 7, managers: { apiManager: {
       async invokeApi(method, params, options) {
         window.calls.push(method);
@@ -55,10 +57,10 @@ async function fixture(t) {
           return { dialogs: [dialog], chats: [channel] };
         }
         if (method === 'messages.getHistory') {
-          if (params.peer.chat_id === 20) return { messages: [message(1, 89, { peer_id: chat })] };
+          if (params.peer.chat_id === 20) return { messages: window.groupMessages, users: window.users };
           if (params.peer.channel_id !== 17 || params.peer.access_hash !== 'secret') throw Error();
           if (!params.offset_id && params.offset_date !== 100) throw Error();
-          return { messages: data.filter(m => !params.offset_id || m.id < params.offset_id).slice(0, params.limit) };
+          return { messages: data.filter(m => !params.offset_id || m.id < params.offset_id).slice(0, params.limit), users: window.users };
         }
         if (method === 'upload.getFile' && options.dcId === 4 && options.fileDownload) {
           if (params.location.thumb_size === 'y' || params.offset === 1048576) return { bytes: new Uint8Array([1, 2, 3]) };
@@ -105,6 +107,41 @@ test('Web K sign-in, sources, archive, time range and both forms of attachment',
   await page.evaluate(() => { window.channel.pFlags.left = true; });
   assert.equal((await run(file(5, doc))).error, 'telegram_source_unavailable');
   assert.equal((await page.evaluate(() => window.calls)).filter(s => s === 'upload.getFile').length, 3);
+});
+
+test('History identifies visible senders and only includes their available phone numbers on request', async t => {
+  const { page, run } = await fixture(t);
+  await page.evaluate(() => {
+    const user = user_id => ({ _: 'peerUser', user_id });
+    const base = window.groupMessages[0];
+    window.groupMessages = [
+      { ...base, id: 6, from_id: user(17), fwd_from: { from_id: user(99) } },
+      { ...base, id: 5, from_id: user(18) },
+      { ...base, id: 4, from_id: { _: 'peerChannel', channel_id: 17 } },
+      { ...base, id: 3, from_id: base.peer_id },
+      { ...base, id: 2, from_id: user(19) },
+      { ...base, fwd_from: { from_id: user(99) } }
+    ];
+    window.users = [
+      { _: 'user', id: '17', phone: '12025550123', access_hash: 'secret' },
+      { _: 'user', id: 18, phone: '' },
+      { _: 'user', id: 19 },
+      { _: 'user', id: 99, phone: '12025550199' }
+    ];
+    window.messages.find(m => m.id === 4).from_id = user(17);
+  });
+  const req = { ...history, source_id: 'chat:20' };
+  const group = (await run(req)).result.messages;
+  assert.deepEqual(group.map(m => m.author_id), ['user:17', 'user:18', 'channel:17', 'chat:20', 'user:19', undefined]);
+  assert.ok(group.every(m => !('author_phone' in m)));
+  const withPhones = (await run({ ...req, include_author_phone: true })).result.messages;
+  assert.deepEqual(withPhones, [{ ...group[0], author_phone: '12025550123' }, ...group.slice(1)]);
+  assert.ok(!JSON.stringify(withPhones).includes('secret'));
+  const posts = (await run({ ...history, include_author_phone: true })).result.messages;
+  assert.equal(posts[0].author_id, 'channel:17');
+  assert.ok(!('author_phone' in posts[0]));
+  assert.equal(posts[1].author_id, 'user:17');
+  assert.equal(posts[1].author_phone, '12025550123');
 });
 
 test('Direct history lookup and attachment revalidation after edits or access changes', async t => {

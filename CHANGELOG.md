@@ -22,6 +22,8 @@
 
 ### Добавлено
 
+- В `read_telegram_messages` появились ID отправителя `author_id` и параметр
+  `include_author_phone` для получения доступного номера в `author_phone`.
 - Global Commands: `/start`, `/menu`, `/pending`, `/model`, `/status`, `/help`,
   `/cancel`. Регистрируются при запуске в области `default`; доступ к данным
   и решениям остаётся только у назначенного редактора в личном чате.

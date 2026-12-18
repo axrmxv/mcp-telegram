@@ -22,7 +22,14 @@ func (fakeReader) History(_ context.Context, in reader.HistoryInput) (reader.Pag
 	if in.SourceID != "chat:1" {
 		return reader.Page{}, errors.New("secret-session")
 	}
-	return reader.Page{Messages: []reader.Message{{ID: 7, Text: "caption"}}}, nil
+	msg := reader.Message{ID: 7, AuthorID: "user:42", Text: "caption"}
+	if in.IncludeAuthorPhone {
+		msg.AuthorPhone = "12025550123"
+	}
+	return reader.Page{Messages: []reader.Message{
+		msg,
+		{ID: 6, Text: "unknown sender"},
+	}}, nil
 }
 
 func (fakeReader) Download(_ context.Context, in reader.FileInput) (reader.Chunk, error) {
@@ -81,7 +88,13 @@ func TestOptionalReaderTools(t *testing.T) {
 		t.Fatal(body)
 	}
 	args := map[string]any{"source_id": "chat:1", "from": "2026-01-01T00:00:00Z", "to": "2026-02-01T00:00:00Z"}
-	if body := call("read_telegram_messages", args); !strings.Contains(body, "caption") {
+	if body := call("read_telegram_messages", args); !strings.Contains(body, "caption") ||
+		!strings.Contains(body, `"author_id":"user:42"`) || strings.Contains(body, "author_phone") {
+		t.Fatal(body)
+	}
+	args["include_author_phone"] = true
+	if body := call("read_telegram_messages", args); !strings.Contains(body, `"author_phone":"12025550123"`) ||
+		!strings.Contains(body, `\"author_phone\":\"12025550123\"`) {
 		t.Fatal(body)
 	}
 	args["source_id"] = "chat:2"

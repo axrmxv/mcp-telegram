@@ -123,16 +123,17 @@ func (r *Reader) launch(login bool) error {
 }
 
 type request struct {
-	Op        string            `json:"op"`
-	Sources   config.SourceSet  `json:"sources,omitempty"`
-	Query     string            `json:"query,omitempty"`
-	SourceID  string            `json:"source_id,omitempty"`
-	Start     int64             `json:"start"`
-	End       int64             `json:"end"`
-	BeforeID  int               `json:"before_id"`
-	Limit     int               `json:"limit"`
-	File      *reader.FileInput `json:"file,omitempty"`
-	ChunkSize int               `json:"chunk_size,omitempty"`
+	Op                 string            `json:"op"`
+	Sources            config.SourceSet  `json:"sources,omitempty"`
+	Query              string            `json:"query,omitempty"`
+	SourceID           string            `json:"source_id,omitempty"`
+	Start              int64             `json:"start"`
+	End                int64             `json:"end"`
+	BeforeID           int               `json:"before_id"`
+	Limit              int               `json:"limit"`
+	IncludeAuthorPhone bool              `json:"include_author_phone,omitempty"`
+	File               *reader.FileInput `json:"file,omitempty"`
+	ChunkSize          int               `json:"chunk_size,omitempty"`
 }
 
 type response struct {
@@ -236,12 +237,20 @@ func (r *Reader) History(ctx context.Context, in reader.HistoryInput) (reader.Pa
 		return reader.Page{}, err
 	}
 	var page reader.Page
-	req := request{Op: "history", SourceID: in.SourceID, Start: start, End: end, BeforeID: in.BeforeID, Limit: in.Limit}
+	req := request{
+		Op: "history", SourceID: in.SourceID, Start: start, End: end,
+		BeforeID: in.BeforeID, Limit: in.Limit, IncludeAuthorPhone: in.IncludeAuthorPhone,
+	}
 	if err = r.call(ctx, req, &page); err != nil {
 		return reader.Page{}, err
 	}
 	if page.Source.ID != in.SourceID {
 		return reader.Page{}, denied
+	}
+	if !in.IncludeAuthorPhone {
+		for i := range page.Messages {
+			page.Messages[i].AuthorPhone = ""
+		}
 	}
 	return page, nil
 }

@@ -25,20 +25,23 @@ type Sources struct {
 }
 
 type HistoryInput struct {
-	SourceID string `json:"source_id" jsonschema:"Exact source_id from list_telegram_sources"`
-	From     string `json:"from" jsonschema:"Inclusive start in RFC3339 with time zone"`
-	To       string `json:"to" jsonschema:"Exclusive end in RFC3339 with time zone"`
-	Limit    int    `json:"limit,omitempty" jsonschema:"Telegram records per page (1-100; default 30)"`
-	BeforeID int    `json:"before_id,omitempty" jsonschema:"Pass next_before_id for the next older page"`
+	SourceID           string `json:"source_id" jsonschema:"Exact source_id from list_telegram_sources"`
+	From               string `json:"from" jsonschema:"Inclusive start in RFC3339 with time zone"`
+	To                 string `json:"to" jsonschema:"Exclusive end in RFC3339 with time zone"`
+	Limit              int    `json:"limit,omitempty" jsonschema:"Telegram records per page (1-100; default 30)"`
+	BeforeID           int    `json:"before_id,omitempty" jsonschema:"Pass next_before_id for the next older page"`
+	IncludeAuthorPhone bool   `json:"include_author_phone,omitempty" jsonschema:"Request author_phone only when explicitly asked for phone numbers. Defaults to false. Only numbers visible to the configured Telegram account can be returned."`
 }
 
 type Message struct {
-	ID         int         `json:"message_id"`
-	Date       string      `json:"date"`
-	Text       string      `json:"text"`
-	URL        string      `json:"url,omitempty"`
-	AlbumID    string      `json:"album_id,omitempty"`
-	Attachment *Attachment `json:"attachment,omitempty"`
+	ID          int         `json:"message_id"`
+	AuthorID    string      `json:"author_id,omitempty"`
+	AuthorPhone string      `json:"author_phone,omitempty"`
+	Date        string      `json:"date"`
+	Text        string      `json:"text"`
+	URL         string      `json:"url,omitempty"`
+	AlbumID     string      `json:"album_id,omitempty"`
+	Attachment  *Attachment `json:"attachment,omitempty"`
 }
 
 type Page struct {

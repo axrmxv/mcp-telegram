@@ -34,6 +34,13 @@ export function createReader() {
     return '';
   }
 
+  function authorID(m, item) {
+    // A broadcast post can omit from_id when sent as the channel itself.
+    if (m.from_id == null && item.kind === 'channel') return item.source_id;
+    const id = key(m.from_id);
+    if (/^(user|channel|chat):[1-9][0-9]{0,15}$/.test(id)) return id;
+  }
+
   function inputPeer(peer, result) {
     if (peer._ === 'peerChat') return { _: 'inputPeerChat', chat_id: peer.chat_id };
     if (peer._ === 'peerChannel') {
@@ -192,6 +199,14 @@ export function createReader() {
     });
     if (!Array.isArray(res.messages)) throw incompatible;
     if (file) return download(res.messages[0], req);
+    const phones = new Map();
+    if (req.include_author_phone === true) {
+      for (const u of res.users ?? []) {
+        if (u._ === 'user' && typeof u.phone === 'string' && /^\+?[0-9]+$/.test(u.phone)) {
+          phones.set('user:' + u.id, u.phone);
+        }
+      }
+    }
     const page = { source: item, messages: [] };
     for (const m of res.messages) {
       if (m.id <= 0 || (req.before_id && m.id >= req.before_id)) continue;
@@ -203,9 +218,11 @@ export function createReader() {
       }
       if (!visible(m, id) || m.date >= req.end) continue;
       const msg = {
-        message_id: m.id, date: new Date(m.date * 1000).toISOString().replace('.000Z', 'Z'),
+        message_id: m.id, author_id: authorID(m, item),
+        date: new Date(m.date * 1000).toISOString().replace('.000Z', 'Z'),
         text: m.message || '', attachment: media(m.media)?.attachment
       };
+      if (phones.has(msg.author_id)) msg.author_phone = phones.get(msg.author_id);
       if (m.grouped_id) msg.album_id = String(m.grouped_id);
       if (id.startsWith('channel:')) {
         msg.url = 'https://t.me/' + (item.username || 'c/' + id.slice(8)) + '/' + m.id;
