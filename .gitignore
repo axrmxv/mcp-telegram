@@ -12,6 +12,8 @@ coverage.out
 !.env.example
 secrets/
 .local/
+web-reader/node_modules/
+**/telegram-web-profile/
 data/
 *.sqlite*
 *.db*

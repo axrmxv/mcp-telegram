@@ -1,0 +1,143 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+import { connect, webURL } from './browser.mjs';
+
+// Stand-in for the Web K page. No Telegram requests or local profiles.
+async function fixture(t) {
+  const browser = await chromium.launch({ channel: process.env.TELEGRAM_WEB_BROWSER || 'msedge', chromiumSandbox: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('**/*', route => route.request().url() === webURL ?
+    route.fulfill({ contentType: 'text/html', body: '<body class="has-auth-pages"><div id="page-chats">Chats</div></body>' }) :
+    route.abort());
+  await page.addInitScript(() => {
+    const peer = { _: 'peerChannel', channel_id: 17 };
+    const user = { _: 'peerUser', user_id: 17 };
+    const chat = { _: 'peerChat', chat_id: 20 };
+    const channel = { _: 'channel', id: 17, pFlags: { broadcast: true }, title: 'Вести', username: 'test17', access_hash: 'secret' };
+    const dialog = { _: 'dialog', peer, top_message: 3 };
+    const group = { _: 'chat', id: 20, pFlags: {}, title: 'Группа' };
+    const doc = { _: 'document', id: '8999911112222333344', file_reference: new Uint8Array([9]), access_hash: 'secret',
+      dc_id: 4, size: 1048579, mime_type: 'application/pdf', attributes: [{ _: 'documentAttributeFilename', file_name: 'a.pdf' }] };
+    const photo = { _: 'photo', id: 81, sizes: [{ _: 'photoSizeProgressive', type: 'y', w: 99, h: 99, sizes: [1,3] }], dc_id: 4 };
+    const message = (id, date, data = {}) => ({ _: 'message', id, date, peer_id: peer, message: 'text', pFlags: {}, ...data });
+    const data = [
+      message(9, 100), message(8, 95, { pFlags: { noforwards: true } }),
+      message(7, 91, { peer_id: user }), message(6, 90, { ttl_period: 60 }),
+      message(5, 85, { media: { _: 'messageMediaDocument', document: doc } }),
+      message(4, 80, { grouped_id: '66', media: { _: 'messageMediaPhoto', photo } }),
+      message(3, 79)
+    ];
+    window.calls = [];
+    window.channel = channel;
+    window.messages = data;
+    window.rootScope = { myId: 7, managers: { apiManager: {
+      async invokeApi(method, params, options) {
+        window.calls.push(method);
+        if (window.failure) throw window.failure;
+        if (method === 'messages.getDialogs') {
+          if (params.folder_id === 1) return {
+            _: 'messages.dialogs', dialogs: [{ _: 'dialog', peer: chat }], chats: [group]
+          };
+          if (params.offset_id === 0) return {
+            _: 'messages.dialogsSlice', count: 3,
+            dialogs: [{ _: 'dialog', peer: user, top_message: 1 }],
+            chats: [], users: [{ id: 17, access_hash: 'private' }], messages: [message(1, 150, { peer_id: user })]
+          };
+          if (params.offset_peer.user_id !== 17 || params.offset_date !== 150) throw Error();
+          return { _: 'messages.dialogs', dialogs: [dialog, { _: 'dialog', peer: { _: 'peerChannel', channel_id: 18 } }],
+            chats: [channel, { ...channel, id: 18, pFlags: { noforwards: true } }] };
+        }
+        if (method === 'messages.getPeerDialogs') {
+          const ref = params.peers[0].peer;
+          if (ref.chat_id === 20) return { dialogs: [{ _: 'dialog', peer: chat }], chats: [group] };
+          return { dialogs: [dialog], chats: [channel] };
+        }
+        if (method === 'messages.getHistory') {
+          if (params.peer.chat_id === 20) return { messages: [message(1, 89, { peer_id: chat })] };
+          if (params.peer.channel_id !== 17 || params.peer.access_hash !== 'secret') throw Error();
+          if (!params.offset_id && params.offset_date !== 100) throw Error();
+          return { messages: data.filter(m => !params.offset_id || m.id < params.offset_id).slice(0, params.limit) };
+        }
+        if (method === 'upload.getFile' && options.dcId === 4 && options.fileDownload) {
+          if (params.location.thumb_size === 'y' || params.offset === 1048576) return { bytes: new Uint8Array([1, 2, 3]) };
+          if (params.location.file_reference[0] === 9) return { bytes: new Uint8Array(1048576) };
+        }
+        throw Error('unexpected request');
+      }
+    } } };
+    window.addEventListener('DOMContentLoaded', () => document.body.classList.remove('has-auth-pages'));
+  });
+  return { page, run: await connect(page, true) };
+}
+
+const history = { op: 'history', source_id: 'channel:17', start: 80, end: 100, limit: 6, before_id: 0 };
+const file = (id, attachment_id, offset = 0) => ({
+  op: 'file', source_id: 'channel:17', chunk_size: 1048576, file: { message_id: id, attachment_id, offset }
+});
+
+test('Web K sign-in, sources, archive, time range and both forms of attachment', async t => {
+  const { page, run } = await fixture(t);
+  assert.equal((await run({ op: 'login' })).result, true);
+  const all = await run({ op: 'list', sources: { '*': true } });
+  assert.deepEqual(all.result.sources.map(s => s.source_id), ['channel:17', 'chat:20']);
+  const list = await run({ op: 'list', sources: { 'channel:17': true }, query: 'вес' });
+  assert.equal(list.result.sources.length, 1);
+  assert.ok(!JSON.stringify(list).includes('secret'));
+  const { result } = await run(history);
+  assert.deepEqual(result.messages.map(m => m.message_id), [5, 4]);
+  assert.equal(result.next_before_id, 4);
+  assert.equal(result.messages[1].url, 'https://t.me/test17/4');
+  assert.equal(result.messages[1].album_id, '66');
+  assert.equal(result.messages[0].attachment.name, 'a.pdf');
+  const next = await run({ ...history, before_id: result.next_before_id });
+  assert.equal(next.result.next_before_id, undefined);
+  assert.equal(next.result.messages.length, 0);
+  assert.equal((await run({ ...history, source_id: 'chat:20' })).result.messages[0].url, undefined);
+  const doc = result.messages[0].attachment.attachment_id;
+  assert.equal(doc, 'document:8999911112222333344');
+  assert.equal(Buffer.from((await run(file(5, doc))).result.data, 'base64').length, 1048576);
+  assert.equal((await run(file(5, doc, 1048576))).result.data, 'AQID');
+  assert.equal((await run(file(4, 'photo:81'))).result.data, 'AQID');
+  assert.equal((await run(file(4, 'photo:82'))).error, 'telegram_attachment_unavailable');
+  assert.equal((await run(file(7, doc))).error, 'telegram_attachment_unavailable');
+  await page.evaluate(() => { window.channel.pFlags.left = true; });
+  assert.equal((await run(file(5, doc))).error, 'telegram_source_unavailable');
+  assert.equal((await page.evaluate(() => window.calls)).filter(s => s === 'upload.getFile').length, 3);
+});
+
+test('Direct history lookup and attachment revalidation after edits or access changes', async t => {
+  const { page, run } = await fixture(t);
+  const first = await run(history);
+  assert.equal(first.result.source.source_id, history.source_id);
+  const doc = first.result.messages[0].attachment.attachment_id;
+  await page.evaluate(() => {
+    window.messages.find(m => m.id === 5).media.document.id = '8999911112222333345';
+    window.messages.find(m => m.id === 4).media.ttl_seconds = 10;
+  });
+  assert.equal((await run(file(5, doc, 1048576))).error, 'telegram_attachment_unavailable');
+  assert.equal((await run(file(4, 'photo:81'))).error, 'telegram_attachment_unavailable');
+  const empty = await run({ ...history, limit: 4 });
+  assert.deepEqual(empty.result.messages, []);
+  assert.equal(empty.result.next_before_id, 6);
+  await page.evaluate(() => { window.channel.pFlags.noforwards = true; });
+  assert.equal((await run(history)).error, 'telegram_source_unavailable');
+  assert.equal((await run(file(5, doc))).error, 'telegram_source_unavailable');
+  assert.ok(!(await page.evaluate(() => window.calls)).includes('upload.getFile'));
+});
+
+test('Web K refuses personal chats, changed accounts, locked pages and unsafe errors', async t => {
+  const { page, run } = await fixture(t);
+  assert.equal((await run({ ...history, source_id: 'user:17' })).error, 'telegram_source_unavailable');
+  assert.equal((await run({ op: 'messages.sendMessage' })).error, 'telegram_web_incompatible');
+  assert.deepEqual(await page.evaluate(() => window.calls), []);
+  await page.evaluate(() => { window.failure = { code: 420, type: 'secret' }; });
+  assert.deepEqual(await run(history), { error: 'telegram_reader_rate_limited' });
+  await page.evaluate(() => { window.failure = { message: 'private' }; });
+  assert.deepEqual(await run(history), { error: 'telegram_reader_unavailable' });
+  await page.evaluate(() => { document.body.innerHTML = '<div class="passcode-lock-screen"></div>'; });
+  assert.equal((await run(history)).error, 'telegram_reader_login_required');
+  await page.evaluate(() => { document.body.innerHTML = ''; window.rootScope.myId++; });
+  assert.equal((await run(history)).error, 'telegram_reader_login_required');
+});

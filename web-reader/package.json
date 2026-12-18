@@ -1,0 +1,7 @@
+{
+  "name": "mcp-telegram-web-reader",
+  "private": true,
+  "engines": { "node": ">=20" },
+  "scripts": { "test": "node --test reader.test.mjs" },
+  "dependencies": { "playwright-core": "1.66.1" }
+}

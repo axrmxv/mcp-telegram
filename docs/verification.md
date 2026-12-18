@@ -103,6 +103,14 @@ Anthropic, OpenRouter, Gemini и локальные модели в этих ж�
 также проверяется отдельно; см. [подключение](codex.md) и
 [особенности ChatGPT](chatgpt.md).
 
+## Проверка Telegram Web
+
+Для проверки Telegram Web установите Node.js 20+ и Microsoft Edge.
+Из корня репозитория запустите `npm ci --prefix web-reader --ignore-scripts`
+и `npm test --prefix web-reader`. Для Chrome задайте `TELEGRAM_WEB_BROWSER=chrome`.
+Тесты подменяют страницу Telegram локальной фикстурой в чистом браузере.
+Подключение аккаунта и доступ к сети Telegram не требуются.
+
 ## Как повторить сквозной сценарий
 
 Используйте отдельный тестовый канал и журнал. Включите согласование,

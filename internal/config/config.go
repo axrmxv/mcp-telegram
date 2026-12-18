@@ -30,6 +30,7 @@ var (
 	scopePattern   = regexp.MustCompile(`^[A-Za-z0-9:_-]+$`)
 	bearerPattern  = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
 	keyEnvPattern  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	sourcePattern  = regexp.MustCompile(`^(chat|channel):[1-9][0-9]{0,15}$`)
 )
 
 type Config struct {
@@ -53,6 +54,19 @@ type Config struct {
 	AIDefaultModel      string
 	OpenAIAPIKey        string
 	OpenAIModel         string
+	Reader              Reader
+}
+
+// An empty source set keeps both the user session and MCP tools disabled.
+type Reader struct {
+	Browser string
+	Sources SourceSet
+}
+
+type SourceSet map[string]bool
+
+func (s SourceSet) Allows(id string) bool {
+	return sourcePattern.MatchString(id) && (s["*"] || s[id])
 }
 
 func (c Config) ResourceURL() string { return c.BaseURL + "/mcp" }
@@ -95,6 +109,13 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		OpenAIModel:    env("OPENAI_MODEL", "gpt-5-mini"),
 	}
 	var err error
+	if raw := env("TELEGRAM_READER_SOURCES", ""); raw != "" {
+		c.Reader.Browser = env("TELEGRAM_WEB_BROWSER", "msedge")
+		c.Reader.Sources = make(SourceSet)
+		for _, id := range strings.Split(raw, ",") {
+			c.Reader.Sources[strings.TrimSpace(id)] = true
+		}
+	}
 	c.AIEditingEnabled, err = strconv.ParseBool(env("AI_EDITING_ENABLED", "false"))
 	if err != nil {
 		return Config{}, ErrInvalid
@@ -126,6 +147,19 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 }
 
 func (c Config) Validate() error {
+	if len(c.Reader.Sources) > 0 {
+		if c.Reader.Browser != "chrome" && c.Reader.Browser != "msedge" {
+			return ErrInvalid
+		}
+		for id := range c.Reader.Sources {
+			if id == "*" && len(c.Reader.Sources) == 1 {
+				continue
+			}
+			if !sourcePattern.MatchString(id) {
+				return ErrInvalid
+			}
+		}
+	}
 	if c.AIEditingEnabled {
 		if !c.ApprovalRequired || c.validateAIModels() != nil {
 			return ErrInvalid

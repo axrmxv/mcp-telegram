@@ -12,7 +12,8 @@ import (
 	"mcp-telegram/internal/sqlitejournal"
 )
 
-const usage = "mcp-telegram [serve-local | healthcheck | admin COMMAND ID [FLAGS]]\n" +
+const usage = "mcp-telegram [serve-local | healthcheck | reader-login | admin COMMAND ID [FLAGS]]\n" +
+	"reader-login opens Telegram Web in a dedicated browser profile for QR sign-in.\n" +
 	"serve-local listens on 127.0.0.1:8085.\n" +
 	"Digest: status, show-part, mark-sent, mark-absent, resume. Flags follow ID.\n" +
 	"Article: status, confirm-article ID --article-path PATH --article-url URL --confirmed,\n" +
@@ -41,6 +42,8 @@ func parseCommand(args []string) (command, error) {
 			return command{name: "healthcheck"}, nil
 		case "serve-local":
 			return command{name: "serve-local"}, nil
+		case "reader-login":
+			return command{name: "reader-login"}, nil
 		}
 	}
 	if len(args) < 3 || args[0] != "admin" {

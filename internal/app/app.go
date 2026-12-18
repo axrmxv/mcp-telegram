@@ -21,6 +21,7 @@ import (
 	"mcp-telegram/internal/telegram"
 	"mcp-telegram/internal/telegraph"
 	"mcp-telegram/internal/texteditor"
+	"mcp-telegram/internal/webreader"
 )
 
 // Run executes one command. The caller owns signal handling and error reporting.
@@ -39,6 +40,9 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 	c, err := config.Load()
 	if err != nil {
 		return publication.Code("invalid_configuration")
+	}
+	if cmd.name == "reader-login" {
+		return webreader.Login(ctx, c.Reader, c.Database, out)
 	}
 	address := ":8000"
 	if cmd.name == "serve-local" {
@@ -91,6 +95,14 @@ func runConfigured(ctx context.Context, cmd command, out io.Writer, c config.Con
 			}
 		}
 		services.Articles = reviews
+	}
+	if len(c.Reader.Sources) != 0 {
+		source, stop, err := webreader.Start(c.Reader, c.Database)
+		if err != nil {
+			return err
+		}
+		defer stop()
+		services.Reader = source
 	}
 	handler := newMCPHandler(c, services, store.Ping, client)
 	server := &http.Server{
