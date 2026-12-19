@@ -20,7 +20,10 @@ type Client struct {
 }
 
 func New(client *http.Client, token string) *Client {
-	return &Client{httpClient: client, token: token}
+	// A 307/308 redirect would replay the form, including its access token.
+	c := *client
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Client{httpClient: &c, token: token}
 }
 
 func (c *Client) CreatePage(ctx context.Context, title string, content []byte) (string, string, error) {

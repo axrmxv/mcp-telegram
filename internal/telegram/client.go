@@ -21,7 +21,14 @@ type Client struct {
 }
 
 func New(client *http.Client, token, channel string) *Client {
-	return &Client{client: client, token: token, channel: channel}
+	return &Client{client: botHTTPClient(client), token: token, channel: channel}
+}
+
+func botHTTPClient(client *http.Client) *http.Client {
+	// Neither Bot API requests nor private message bodies may be redirected.
+	c := *client
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &c
 }
 
 func (t *Client) Send(ctx context.Context, text string) (int64, error) {
@@ -71,6 +78,9 @@ func (t *Client) sendMessage(ctx context.Context, text string, entities []messag
 }
 
 func (t *Client) send(ctx context.Context, method string, data any) (int64, error) {
+	if t.token == "" || t.channel == "" {
+		return 0, &publication.SendFailure{Outcome: publication.PartFailed, Code: "invalid_telegram_configuration"}
+	}
 	payload, contentType, err := encodePayload(data)
 	if err != nil {
 		return 0, &publication.SendFailure{Outcome: publication.PartFailed, Code: "invalid_telegram_payload"}

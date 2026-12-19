@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,8 +36,12 @@ func TestWorkerProcess(t *testing.T) {
 				continue
 			}
 			if req.Query == "block" {
-				time.Sleep(time.Second)
 				continue
+			}
+			if req.Query == "hang" {
+				fmt.Println(`{"result":{"sources":[]}}`)
+				time.Sleep(time.Minute)
+				os.Exit(1)
 			}
 			if req.Query == "disallowed" {
 				fmt.Println(`{"result":{"sources":[{"source_id":"user:4"}]}}`)
@@ -63,7 +69,7 @@ func TestWorkerProcess(t *testing.T) {
 	os.Exit(0)
 }
 
-func mockReader(t *testing.T) *Reader {
+func mockReader(t *testing.T) (*Reader, func()) {
 	t.Helper()
 	cfg := config.Reader{Browser: "msedge", Sources: config.SourceSet{"channel:1": true}}
 	db := filepath.Join(t.TempDir(), "test.sqlite")
@@ -88,12 +94,12 @@ func mockReader(t *testing.T) *Reader {
 	if err = cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	r.worker = &process{cmd: cmd, input: input, output: bufio.NewScanner(output)}
-	return r
+	r.worker = &process{cmd: cmd, input: input, stdout: output, output: bufio.NewScanner(output)}
+	return r, closeReader
 }
 
 func TestWebReaderProtocolAndRestrictions(t *testing.T) {
-	r := mockReader(t)
+	r, _ := mockReader(t)
 	ctx := t.Context()
 	list, err := r.List(ctx, reader.ListInput{})
 	if err != nil || len(list.Sources) != 1 {
@@ -136,11 +142,82 @@ func TestWebReaderProtocolAndRestrictions(t *testing.T) {
 	}
 }
 
-func TestCancelStopsBrowserBeforeReuse(t *testing.T) {
-	r := mockReader(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+// Hold the scanner in Read after the worker has exited on EOF.
+type delayedReader struct {
+	io.Reader
+	started, eof, release chan struct{}
+}
+
+func (d *delayedReader) Read(b []byte) (int, error) {
+	close(d.started)
+	n, err := d.Reader.Read(b)
+	close(d.eof)
+	<-d.release
+	return n, err
+}
+
+func TestCancelWaitsForExchangeBeforeReapingWorker(t *testing.T) {
+	r, _ := mockReader(t)
+	p := r.worker
+	d := &delayedReader{Reader: p.stdout, started: make(chan struct{}), eof: make(chan struct{}), release: make(chan struct{})}
+	p.output = bufio.NewScanner(d)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	if _, err := r.List(ctx, reader.ListInput{Query: "block"}); err != unavailable || r.worker != nil {
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.List(ctx, reader.ListInput{Query: "block"})
+		done <- err
+	}()
+	<-d.started
+	cancel()
+	<-d.eof
+	select {
+	case <-done:
+		close(d.release)
+		t.Fatal("returned before the reader finished")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(d.release)
+	if err := <-done; err != unavailable || r.worker != nil || p.cmd.ProcessState == nil {
 		t.Fatal(err)
+	}
+}
+
+type notifyWriter struct {
+	io.WriteCloser
+	started chan struct{}
+}
+
+func (w notifyWriter) Write(b []byte) (int, error) {
+	close(w.started)
+	return w.WriteCloser.Write(b)
+}
+
+func TestShutdownInterruptsBlockedWorkerPipes(t *testing.T) {
+	for name, query := range map[string]string{"read": "read", "write": strings.Repeat("x", 1<<20)} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, stop := mockReader(t)
+			if _, err := r.List(t.Context(), reader.ListInput{Query: "hang"}); err != nil {
+				t.Fatal(err)
+			}
+			started := make(chan struct{})
+			r.worker.input = notifyWriter{r.worker.input, started}
+			done := make(chan error, 1)
+			go func() {
+				_, err := r.List(t.Context(), reader.ListInput{Query: query})
+				done <- err
+			}()
+			<-started
+			go stop()
+			select {
+			case err := <-done:
+				if err != unavailable || r.worker != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("shutdown blocked on worker pipe")
+			}
+		})
 	}
 }

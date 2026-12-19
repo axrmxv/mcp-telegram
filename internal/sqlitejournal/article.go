@@ -139,7 +139,10 @@ func recordArticleOutcome(ctx context.Context, tx *sql.Tx, id string, stage publ
 		}
 		const update = `UPDATE articles SET article_path=?, article_url=?, stage='telegram',
 			state='pending', error='', revision=revision+1`
-		result, err = tx.ExecContext(ctx, update+guard, outcome.Path, outcome.URL, id, stage, before)
+		// During reconciliation of editPage the operator must confirm the
+		// original page. Only createPage may establish a new address.
+		const samePage = " AND (article_path='' OR (article_path=? AND article_url=?))"
+		result, err = tx.ExecContext(ctx, update+guard+samePage, outcome.Path, outcome.URL, id, stage, before, outcome.Path, outcome.URL)
 	case outcome.State == publication.ArticlePublished && stage == publication.AnnouncementStage:
 		if outcome.MessageID <= 0 || outcome.Path != "" || outcome.URL != "" || outcome.Error != "" {
 			return publication.Code("invalid_article_outcome")

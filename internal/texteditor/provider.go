@@ -179,7 +179,7 @@ func decodeChatResponse(data []byte) (publication.ArticleInput, error) {
 			Finish  string `json:"finish_reason"`
 			Message struct {
 				Role, Content string
-				Refusal       json.RawMessage   `json:"refusal"`
+				Refusal       string            `json:"refusal"`
 				Tools         []json.RawMessage `json:"tool_calls"`
 				Function      json.RawMessage   `json:"function_call"`
 			} `json:"message"`
@@ -189,7 +189,7 @@ func decodeChatResponse(data []byte) (publication.ArticleInput, error) {
 		return publication.ArticleInput{}, publication.Code("ai_invalid_response")
 	}
 	choice := response.Choices[0]
-	if !nullOrAbsent(choice.Message.Refusal) || choice.Finish == "content_filter" {
+	if choice.Message.Refusal != "" || choice.Finish == "content_filter" {
 		return publication.ArticleInput{}, publication.Code("ai_refused")
 	}
 	if choice.Message.Role != "assistant" || len(choice.Message.Tools) != 0 || !nullOrAbsent(choice.Message.Function) {

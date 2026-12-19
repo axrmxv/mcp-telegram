@@ -20,10 +20,20 @@ func (s *Store) RewriteState(ctx context.Context, editor, messageID int64) (stri
 }
 
 func validInstructionEdit(ctx context.Context, tx *sql.Tx, editor int64, e approval.Edit) (bool, error) {
-	if editor <= 0 || e.Field != "instruction" || e.PromptID <= 0 {
+	if editor <= 0 || e.Field != "instruction" || e.PromptID < 0 {
 		return false, nil
 	}
 	var valid bool
+	if e.PromptID == 0 {
+		// A one-off instruction is valid only for the sole open review.
+		// Recheck inside the transaction so it cannot consume a new selection.
+		err := tx.QueryRowContext(ctx, `SELECT
+		 EXISTS(SELECT 1 FROM reviews WHERE editor=? AND id=? AND token=? AND state='pending')
+		 AND NOT EXISTS(SELECT 1 FROM reviews WHERE editor=? AND id<>? AND state IN ('preparing','pending','delivery_unknown'))
+		 AND NOT EXISTS(SELECT 1 FROM review_edits WHERE editor=?)`,
+			editor, e.PublicationID, e.Token, editor, e.PublicationID, editor).Scan(&valid)
+		return valid, err
+	}
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
 	 SELECT 1 FROM review_edits AS edits JOIN reviews ON reviews.id=edits.review_id
 	 WHERE edits.editor=? AND edits.review_id=? AND edits.token=? AND edits.field='instruction' AND edits.prompt_id=?

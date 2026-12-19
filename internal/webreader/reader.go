@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -32,12 +33,13 @@ type Reader struct {
 	gate             chan struct{}
 	lock             *flock.Flock
 	worker           *process
-	closed           bool
+	closing          chan struct{}
 }
 
 type process struct {
 	cmd    *exec.Cmd
 	input  io.WriteCloser
+	stdout io.ReadCloser
 	output *bufio.Scanner
 }
 
@@ -57,28 +59,37 @@ func Start(c config.Reader, database string) (*Reader, func(), error) {
 	if ok, err := lock.TryLock(); err != nil || !ok {
 		return nil, nil, publication.Code("telegram_reader_session_locked")
 	}
-	r := &Reader{allowed: c.Sources, browser: c.Browser, profile: dir, gate: make(chan struct{}, 1), lock: lock}
-	return r, r.close, nil
+	r := &Reader{allowed: c.Sources, browser: c.Browser, profile: dir, gate: make(chan struct{}, 1), lock: lock, closing: make(chan struct{})}
+	return r, sync.OnceFunc(r.close), nil
 }
 
 func (r *Reader) close() {
+	close(r.closing)
 	r.gate <- struct{}{}
 	defer func() { <-r.gate }()
-	r.closed = true
-	r.stop()
+	r.stop(nil)
 	_ = r.lock.Close()
 }
 
-func (r *Reader) stop() {
+func (r *Reader) stop(pending <-chan response) {
 	p := r.worker
 	if p == nil {
 		return
 	}
 	r.worker = nil
-	_ = p.input.Close()
 	// EOF normally closes the persistent browser context and flushes its profile.
-	timer := time.AfterFunc(5*time.Second, func() { _ = p.cmd.Process.Kill() })
+	// Arm the fallback before Close, which may wait for a blocked write. Close
+	// the read end too if a descendant has kept the output pipe open.
+	timer := time.AfterFunc(5*time.Second, func() {
+		_ = p.cmd.Process.Kill()
+		_ = p.stdout.Close()
+	})
 	defer timer.Stop()
+	_ = p.input.Close()
+	if pending != nil {
+		// StdoutPipe must not be in use when Wait closes the process pipes.
+		<-pending
+	}
 	_ = p.cmd.Wait()
 }
 
@@ -118,7 +129,7 @@ func (r *Reader) launch(login bool) error {
 	}
 	scanner := bufio.NewScanner(output)
 	scanner.Buffer(nil, 4<<20)
-	r.worker = &process{cmd: cmd, input: input, output: scanner}
+	r.worker = &process{cmd: cmd, input: input, stdout: output, output: scanner}
 	return nil
 }
 
@@ -158,10 +169,17 @@ func (r *Reader) call(ctx context.Context, req request, out any) error {
 	select {
 	case <-ctx.Done():
 		return unavailable
+	case <-r.closing:
+		return unavailable
 	case r.gate <- struct{}{}:
 	}
 	defer func() { <-r.gate }()
-	if r.closed || ctx.Err() != nil {
+	select {
+	case <-r.closing:
+		return unavailable
+	default:
+	}
+	if ctx.Err() != nil {
 		return unavailable
 	}
 	if req.Op == "list" {
@@ -177,7 +195,10 @@ func (r *Reader) call(ctx context.Context, req request, out any) error {
 	go func() { done <- p.exchange(req) }()
 	select {
 	case <-ctx.Done():
-		r.stop()
+		r.stop(done)
+		return unavailable
+	case <-r.closing:
+		r.stop(done)
 		return unavailable
 	case res := <-done:
 		// Never expose arbitrary child errors or Playwright logs to MCP.
@@ -189,10 +210,10 @@ func (r *Reader) call(ctx context.Context, req request, out any) error {
 		case denied, "telegram_attachment_unavailable", "telegram_reader_rate_limited":
 			return res.Error
 		case "telegram_reader_login_required", "telegram_web_setup_required", "telegram_web_incompatible", "telegram_web_login_cancelled":
-			r.stop()
+			r.stop(nil)
 			return res.Error
 		}
-		r.stop()
+		r.stop(nil)
 		return unavailable
 	}
 }

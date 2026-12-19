@@ -13,7 +13,6 @@ import (
 	"path"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -22,19 +21,16 @@ type ReviewBot struct {
 	client   *http.Client
 	token    string
 	editor   int64
-	mu       sync.Mutex
+	sendGate chan struct{}
 	lastSend time.Time
 }
 
 var _ approval.Bot = (*ReviewBot)(nil)
 
 func NewReviewBot(client *http.Client, token string, editor int64) *ReviewBot {
-	c := *client
+	c := botHTTPClient(client)
 	c.Timeout = 35 * time.Second
-	// Bot tokens are part of Telegram URLs. Never follow redirects, even when a
-	// caller supplies a permissive HTTP client.
-	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &ReviewBot{client: &c, token: token, editor: editor}
+	return &ReviewBot{client: c, token: token, editor: editor, sendGate: make(chan struct{}, 1)}
 }
 func (b *ReviewBot) request(ctx context.Context, method string, payload, result any) error {
 	if b.editor <= 0 || b.token == "" {
@@ -109,8 +105,17 @@ func (b *ReviewBot) SendPost(ctx context.Context, text, pageURL, image string) (
 }
 
 func (b *ReviewBot) send(ctx context.Context, method string, payload map[string]any) (approval.Message, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	// Serialize sends so a slow request can't be overtaken by a later one.
+	// A canceled caller must not wait for another request's network timeout.
+	select {
+	case b.sendGate <- struct{}{}:
+		defer func() { <-b.sendGate }()
+	case <-ctx.Done():
+		return approval.Message{}, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return approval.Message{}, err
+	}
 	if delay := time.Until(b.lastSend.Add(1100 * time.Millisecond)); delay > 0 {
 		select {
 		case <-ctx.Done():

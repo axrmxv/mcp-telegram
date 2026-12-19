@@ -60,6 +60,15 @@ func (s *Service) PublishArticle(ctx context.Context, in publication.ArticleRequ
 	}
 	// Only an editor-approved revision may deliver a channel post via MCP.
 	if d.State == "approved" {
+		// Finished controls automatic recovery only. An explicit retry is
+		// still allowed after a definite failure, or before the first claim.
+		current, err := s.publisher.ArticleStatus(ctx, in.PublicationID)
+		if err != nil && !errors.Is(err, publication.Code("publication_not_found")) {
+			return publication.ArticleStatus{}, err
+		}
+		if err == nil && current.Status != publication.ArticlePending && current.Status != publication.ArticleFailed {
+			return current, nil
+		}
 		return s.publish(ctx, d)
 	}
 	return s.ArticleStatus(ctx, in.PublicationID)
@@ -181,6 +190,11 @@ func (s *Service) deliver(ctx context.Context, d Draft) error {
 func (s *Service) publish(ctx context.Context, d Draft) (publication.ArticleStatus, error) {
 	result, err := s.publisher.PublishArticle(ctx, d.Request)
 	if err != nil {
+		// Cancellation is not proof of failure. The publisher may have already
+		// recorded the receipt. Leave the decision available for recovery.
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return result, err
+		}
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		saved := s.journal.FinishReview(saveCtx, d.Request.PublicationID)
@@ -233,7 +247,7 @@ func (s *Service) callback(ctx context.Context, c *Callback) error {
 	}
 	action, token, ok := strings.Cut(c.Data, ":")
 	if !ok {
-		return nil
+		return s.bot.Answer(ctx, c.ID, "Откройте актуальные кнопки через /pending.")
 	}
 	d, err := s.journal.ReviewByToken(ctx, token)
 	if errors.Is(err, publication.Code("publication_not_found")) {
@@ -248,17 +262,17 @@ func (s *Service) callback(ctx context.Context, c *Callback) error {
 		return nil
 	}
 	if action == "show" {
-		_ = s.bot.Answer(ctx, c.ID, "Открываю черновик")
 		opened, claimed, err := s.journal.ReopenReview(ctx, token)
 		if err != nil {
 			return err
 		}
 		if claimed {
+			_ = s.bot.Answer(ctx, c.ID, "Открываю черновик")
 			return s.deliver(ctx, opened)
 		}
-		return nil
+		return s.bot.Answer(ctx, c.ID, "Черновик уже обработан или открывается.")
 	}
-	if c.Message.ID != d.MessageID {
+	if d.MessageID <= 0 || c.Message.ID != d.MessageID {
 		_ = s.bot.Answer(ctx, c.ID, "Откройте последнюю версию через /pending.")
 		return nil
 	}
@@ -316,7 +330,8 @@ func (s *Service) callback(ctx context.Context, c *Callback) error {
 			log.Print("approval_edit_prompt_save_failed")
 			_ = s.bot.Edit(ctx, prompt, "Не удалось открыть правку. Выберите актуальный черновик через /pending и нажмите кнопку ещё раз.")
 		}
-		return nil
+	default:
+		return s.bot.Answer(ctx, c.ID, "Откройте актуальные кнопки через /pending.")
 	}
 	return nil
 }
@@ -446,16 +461,31 @@ func (s *Service) message(ctx context.Context, m *Message) error {
 
 // Run polls only this bot; offset and decisions survive process restarts.
 func (s *Service) Run(ctx context.Context) {
+	// Stop polling immediately on shutdown. Give only the operation already
+	// in progress (including its offset commit) a bounded time to finish.
+	work, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() {
+		select {
+		case <-time.After(15 * time.Second):
+			cancel()
+		case <-work.Done():
+		}
+	})
+	defer stop()
+
 	if err := s.bot.SetMenu(ctx); err != nil {
 		log.Print("approval_menu_setup_failed")
 	}
 	unfinished, err := s.journal.ListReviews(ctx, s.editor, true)
-	if err == nil {
+	if err != nil {
+		log.Print("approval_list_unfinished_failed")
+	} else {
 		for _, d := range unfinished {
 			if ctx.Err() != nil {
 				return
 			}
-			if _, e := s.publish(ctx, d); e != nil {
+			if _, e := s.publish(work, d); e != nil {
 				log.Print("approval_recovery_failed")
 			}
 		}
@@ -463,15 +493,18 @@ func (s *Service) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		offset, err := s.journal.ReviewOffset(ctx)
 		var updates []Update
-		if err == nil {
+		if err == nil && ctx.Err() == nil {
 			updates, err = s.bot.Poll(ctx, offset)
 		}
 		if err == nil {
 			for _, u := range updates {
+				if ctx.Err() != nil {
+					return
+				}
 				if u.ID < offset {
 					continue
 				}
-				if err = s.Handle(ctx, u); err != nil {
+				if err = s.Handle(work, u); err != nil {
 					// Notification delivery can be uncertain. Consume it rather than
 					// repeatedly sending private messages; journal failures still retry.
 					if !notificationError(err) {
@@ -479,7 +512,7 @@ func (s *Service) Run(ctx context.Context) {
 					}
 					log.Print("approval_notification_failed: ", publication.SafeError(err))
 				}
-				if err = s.journal.SaveReviewOffset(ctx, u.ID+1); err != nil {
+				if err = s.journal.SaveReviewOffset(work, u.ID+1); err != nil {
 					break
 				}
 				offset = u.ID + 1

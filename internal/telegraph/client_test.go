@@ -20,6 +20,24 @@ func response(status int, body string) *http.Response {
 	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
 }
 
+func TestCreatePageDoesNotForwardFormToRedirect(t *testing.T) {
+	calls := 0
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.Host != "api.telegra.ph" {
+			t.Fatal("followed redirect")
+		}
+		resp := response(http.StatusPermanentRedirect, "")
+		resp.Header.Set("Location", "https://other.example/page")
+		return resp, nil
+	})}
+	_, _, err := New(client, "test-token").CreatePage(t.Context(), "Title", []byte("[]"))
+	var failure *publication.SendFailure
+	if !errors.As(err, &failure) || failure.Outcome != publication.PartUnknown || calls != 1 || client.CheckRedirect != nil {
+		t.Fatal(err, calls)
+	}
+}
+
 func TestCreatePage(t *testing.T) {
 	const token = "synthetic-token"
 	const title = "AI & MCP"

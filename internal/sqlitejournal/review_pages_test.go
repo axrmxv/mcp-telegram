@@ -43,6 +43,8 @@ func TestReviewPageMigrationPreservesReceiptsAndActiveEdits(t *testing.T) {
 	legacy := strings.Replace(schema, "stage = 'telegraph' AND ((article_path = '' AND article_url = '') OR (article_path <> '' AND article_url <> ''))", "stage = 'telegraph' AND article_path = '' AND article_url = ''", 1)
 	legacy = strings.Replace(legacy, ",\n image_file_id TEXT NOT NULL DEFAULT ''", "", 1)
 	legacy = strings.ReplaceAll(legacy, ",'image'", "")
+	// Copy receipts by name even if a legacy table has an extra column.
+	legacy = strings.Replace(legacy, "article_path TEXT", "legacy_note TEXT, article_path TEXT", 1)
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
@@ -117,5 +119,33 @@ func TestReviewPageMigrationPreservesReceiptsAndActiveEdits(t *testing.T) {
 	}
 	if page = getArticle(t, s, in.PublicationID); page.Stage != publication.PageStage || page.ArticleURL == "" {
 		t.Fatal(page)
+	}
+}
+
+func TestReconcilePageEditKeepsOriginalAddress(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	const id = "review:edit"
+	reserveTestArticle(t, s, id)
+	page := articlePageConfirmed()
+	// An edit starts with the path and URL of the previously confirmed page.
+	if _, err := s.db.ExecContext(ctx, "UPDATE articles SET article_path=?, article_url=? WHERE id=?", page.Path, page.URL, id); err != nil {
+		t.Fatal(err)
+	}
+	claimTestArticle(t, s, getArticle(t, s, id))
+	if err := s.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before := getArticle(t, s, id)
+	other := publication.ArticleOutcome{State: publication.ArticlePublished, Path: "Other", URL: "https://telegra.ph/Other"}
+	checkCode(t, s.ReconcileArticle(ctx, id, publication.PageStage, other), "invalid_article_reconciliation")
+	if got := getArticle(t, s, id); got != before || got.Status != publication.ArticleNeedsReview {
+		t.Fatal("invalid confirmation changed the journal", got)
+	}
+	if err := s.ReconcileArticle(ctx, id, publication.PageStage, page); err != nil {
+		t.Fatal(err)
+	}
+	if got := getArticle(t, s, id); got.ArticleURL != page.URL || got.Stage != publication.AnnouncementStage {
+		t.Fatal(got)
 	}
 }

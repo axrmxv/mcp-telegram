@@ -73,15 +73,16 @@ func Handler(c Config, publications *Publications, health func(context.Context) 
 	})
 	const metadataPath = "/.well-known/oauth-protected-resource/mcp"
 	mux := http.NewServeMux()
+	authorized := limitCalls(c.CallsPerMinute, strictBody(transport))
 	var protected http.Handler
 	switch c.AuthMode {
 	case appconfig.AuthBearer:
-		protected = requireStaticBearer(c.BearerToken, strictBody(transport))
+		protected = requireStaticBearer(c.BearerToken, authorized)
 	case appconfig.AuthOAuth:
 		protected = auth.RequireBearerToken(verifier, &auth.RequireBearerTokenOptions{
 			ResourceMetadataURL: c.BaseURL + metadataPath,
 			Scopes:              []string{c.Scope},
-		})(strictBody(transport))
+		})(authorized)
 		mux.Handle(metadataPath, auth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
 			Resource:               c.BaseURL + "/mcp",
 			AuthorizationServers:   []string{c.Issuer},
@@ -95,10 +96,10 @@ func Handler(c Config, publications *Publications, health func(context.Context) 
 			http.Error(w, "invalid_configuration", http.StatusServiceUnavailable)
 		})
 	}
-	mux.Handle("/mcp", limits(c, protected))
+	mux.Handle("/mcp", requestLimits(c, protected))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if health(r.Context()) != nil {
+		if health == nil || health(r.Context()) != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = io.WriteString(w, `{"status":"unavailable"}`)
 			return

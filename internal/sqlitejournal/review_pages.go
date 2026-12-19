@@ -16,14 +16,18 @@ import (
 func (s *Store) migrateReviewPages(ctx context.Context) error {
 	return s.transaction(ctx, func(tx *sql.Tx) error {
 		var definition string
-		if err := tx.QueryRowContext(ctx, "SELECT sql FROM sqlite_master WHERE name='articles'").Scan(&definition); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT sql FROM sqlite_master WHERE type='table' AND name='articles'").Scan(&definition); err != nil {
 			return err
 		}
 		if !strings.Contains(definition, "stage = 'telegraph' AND ((") {
-			_, tail, _ := strings.Cut(schema, "CREATE TABLE IF NOT EXISTS articles (")
-			body, _, _ := strings.Cut(tail, ");")
+			_, tail, start := strings.Cut(schema, "CREATE TABLE IF NOT EXISTS articles (")
+			body, _, end := strings.Cut(tail, ");")
+			if !start || !end {
+				return errors.New("missing articles definition in embedded schema")
+			}
+			const columns = "id,channel,sha,format_version,created,revision,stage,state,article_path,article_url,message_id,error"
 			if _, err := tx.ExecContext(ctx, "CREATE TABLE articles_migrated ("+body+`);
-			 INSERT INTO articles_migrated SELECT * FROM articles;
+			 INSERT INTO articles_migrated (`+columns+`) SELECT `+columns+` FROM articles;
 			 DROP TABLE articles;
 			 ALTER TABLE articles_migrated RENAME TO articles;`); err != nil {
 				return err

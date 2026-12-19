@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { chromium } from 'playwright-core';
 import { connect, webURL } from './browser.mjs';
 
 // Stand-in for the Web K page. No Telegram requests or local profiles.
-async function fixture(t) {
+async function fixture(t, beforeConnect) {
   const browser = await chromium.launch({ channel: process.env.TELEGRAM_WEB_BROWSER || 'msedge', chromiumSandbox: true });
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -71,6 +73,7 @@ async function fixture(t) {
     } } };
     window.addEventListener('DOMContentLoaded', () => document.body.classList.remove('has-auth-pages'));
   });
+  if (beforeConnect) await page.addInitScript(beforeConnect);
   return { page, run: await connect(page, true) };
 }
 
@@ -183,4 +186,116 @@ test('Web K refuses personal chats, changed accounts, locked pages and unsafe er
   assert.equal((await run(history)).error, 'telegram_reader_login_required');
   await page.evaluate(() => { document.body.innerHTML = ''; window.rootScope.myId++; });
   assert.equal((await run(history)).error, 'telegram_reader_login_required');
+});
+
+test('Source lookup uses an active alternate username and matches exact integer IDs across representations', async t => {
+  const { page, run } = await fixture(t);
+  const list = query => run({ op: 'list', sources: { '*': true }, query });
+  await page.evaluate(() => {
+    window.channel.id = '17';
+    delete window.channel.username;
+    window.channel.usernames = [
+      { username: 'old', pFlags: {} }, { username: 'alias17', pFlags: { active: true } }
+    ];
+  });
+  const found = (await list('@ALIAS17')).result.sources;
+  assert.equal(found.length, 1);
+  assert.equal(found[0].username, 'alias17');
+  assert.deepEqual((await list('@')).result.sources, found);
+  assert.deepEqual((await list('old')).result.sources, []);
+  assert.equal((await run(history)).result.messages[0].url, 'https://t.me/alias17/5');
+  await page.evaluate(() => { window.channel.id = Number.MAX_SAFE_INTEGER + 1; });
+  assert.deepEqual(await run(history), { error: 'telegram_web_incompatible' });
+});
+
+test('Pinned-only archive page resumes once without pins and kicked groups are excluded on revalidation', async t => {
+  const { page, run } = await fixture(t);
+  await page.evaluate(() => {
+    const api = window.rootScope.managers.apiManager;
+    const invoke = api.invokeApi;
+    window.archiveRequests = [];
+    api.invokeApi = async (method, params) => {
+      if (method === 'messages.getDialogs' && params.folder_id === 1) {
+        window.archiveRequests.push([params.offset_id, params.exclude_pinned]);
+        if (window.archiveRequests.length > 2) throw Error();
+        if (!params.exclude_pinned || window.repeatPinned) {
+          return {
+            _: 'messages.dialogsSlice', count: 2,
+            dialogs: [{ _: 'dialog', peer: { _: 'peerChat', chat_id: 21 }, pFlags: { pinned: true } }],
+            chats: [{ _: 'chat', id: 21, pFlags: {}, title: 'Pinned' }]
+          };
+        }
+      }
+      const data = await invoke(method, params);
+      if (window.kicked) {
+        for (const chat of data.chats ?? []) if (chat._ === 'chat') chat.pFlags.kicked = true;
+      }
+      return data;
+    };
+  });
+  const list = { op: 'list', sources: { '*': true } };
+  assert.deepEqual((await run(list)).result.sources.map(s => s.source_id), ['channel:17', 'chat:21', 'chat:20']);
+  assert.deepEqual(await page.evaluate(() => window.archiveRequests), [[0, false], [0, true]]);
+  await page.evaluate(() => { window.kicked = true; });
+  assert.equal((await run({ ...history, source_id: 'chat:20' })).error, 'telegram_source_unavailable');
+  await page.evaluate(() => { window.archiveRequests = []; window.repeatPinned = true; });
+  assert.deepEqual(await run(list), { error: 'telegram_reader_unavailable' });
+  assert.equal(await page.evaluate(() => window.archiveRequests.length), 2);
+});
+
+test('Malformed Web K lists fail without exposing raw errors', async t => {
+  const { page, run } = await fixture(t);
+  await page.evaluate(() => { window.users = {}; });
+  assert.deepEqual(await run(history), { error: 'telegram_web_incompatible' });
+  await page.evaluate(() => {
+    window.rootScope.managers.apiManager.invokeApi = async () => ({ dialogs: 'unexpected', chats: [] });
+  });
+  assert.deepEqual(await run(history), { error: 'telegram_web_incompatible' });
+});
+
+test('Connection waits for the delayed Web K API after chats are visible', async t => {
+  const { run } = await fixture(t, () => {
+    window.addEventListener('DOMContentLoaded', () => {
+      const root = window.rootScope;
+      delete window.rootScope;
+      setTimeout(() => { window.rootScope = root; }, 250);
+    });
+  });
+  assert.equal((await run({ op: 'login' })).result, true);
+});
+
+test('Navigation to Web A is diagnosed as incompatible', async t => {
+  await assert.rejects(fixture(t, () => {
+    window.addEventListener('DOMContentLoaded', () => {
+      document.body.innerHTML = '';
+      window.history.replaceState(null, '', '/a/');
+    });
+  }), e => e === 'telegram_web_incompatible');
+});
+
+test('Worker closes a browser that finishes launching after EOF without navigating', { timeout: 10000 }, async t => {
+  const worker = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { chromium } from 'playwright-core';
+    import { once } from 'node:events';
+    chromium.launchPersistentContext = async () => {
+      process.stdout.write('launching');
+      await once(process.stdin, 'end');
+      return {
+        pages() { process.stdout.write('navigated'); throw Error(); },
+        async close() { process.stdout.write('closed'); }
+      };
+    };
+    process.argv.push('worker.mjs', 'chrome', 'mock-profile');
+    await import('./worker.mjs');
+  `], { cwd: new URL('.', import.meta.url) });
+  t.after(() => worker.kill());
+  const completed = once(worker, 'close');
+  let output = '';
+  worker.stdout.on('data', chunk => {
+    output += chunk;
+    if (output === 'launching') worker.stdin.end();
+  });
+  worker.stdin.write('{"op":"list"}\n');
+  assert.equal((await completed)[0], 0);
+  assert.equal(output, 'launchingclosed');
 });

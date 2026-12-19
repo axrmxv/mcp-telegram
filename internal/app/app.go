@@ -66,9 +66,6 @@ func runConfigured(ctx context.Context, cmd command, out io.Writer, c config.Con
 	sender := telegram.New(client, c.BotToken, c.Channel)
 	publisher := publication.NewPublisher(store, sender, c.PublicationsPerHour)
 	defer publisher.Close()
-	if cmd.name != "serve" {
-		return runAdmin(ctx, cmd, out, store, publisher)
-	}
 	var pages publication.PageCreator
 	if c.TelegraphToken != "" {
 		pages = telegraph.New(client, c.TelegraphToken)
@@ -81,20 +78,23 @@ func runConfigured(ctx context.Context, cmd command, out io.Writer, c config.Con
 	var reviews *approval.Service
 	if c.ApprovalRequired {
 		reviews = approval.New(store, articles, telegram.NewReviewBot(client, c.BotToken, c.ReviewerID), c.ReviewerID, c.Channel)
-		if c.AIEditingEnabled {
-			var models []approval.ModelOption
-			for _, option := range c.AIModels {
-				rewriter, err := texteditor.NewProvider(client, option)
-				if err != nil {
-					return err
-				}
-				models = append(models, approval.ModelOption{ID: option.ID, Label: option.Label, Rewriter: rewriter})
-			}
-			if err := reviews.SetModels(models, c.AIDefaultModel); err != nil {
+		services.Articles = reviews
+	}
+	if cmd.name != "serve" {
+		return runAdmin(ctx, cmd, out, store, publisher, services.Articles.ArticleStatus)
+	}
+	if reviews != nil && c.AIEditingEnabled {
+		var models []approval.ModelOption
+		for _, option := range c.AIModels {
+			rewriter, err := texteditor.NewProvider(client, option)
+			if err != nil {
 				return err
 			}
+			models = append(models, approval.ModelOption{ID: option.ID, Label: option.Label, Rewriter: rewriter})
 		}
-		services.Articles = reviews
+		if err := reviews.SetModels(models, c.AIDefaultModel); err != nil {
+			return err
+		}
 	}
 	if len(c.Reader.Sources) != 0 {
 		source, stop, err := webreader.Start(c.Reader, c.Database)
@@ -153,16 +153,21 @@ func serve(ctx context.Context, server *http.Server, listener net.Listener, stop
 		return err
 	case <-ctx.Done():
 	}
-	// Finish or mark interrupted sends before closing the journal. HTTP requests
-	// may still read status until Shutdown drains them; Close rejects new work.
-	stopDeliveries()
+	// Stop accepting HTTP requests while the publisher records final outcomes.
+	// Both must finish before the caller can release the journal.
 	shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	deliveriesDone := make(chan struct{})
+	go func() {
+		defer close(deliveriesDone)
+		stopDeliveries()
+	}()
 	err := server.Shutdown(shutdown)
 	if err != nil {
 		err = errors.Join(err, server.Close())
 	}
 	<-done
+	<-deliveriesDone
 	return err
 }
 

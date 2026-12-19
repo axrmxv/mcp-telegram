@@ -12,6 +12,57 @@ import (
 	appconfig "mcp-telegram/internal/config"
 )
 
+func TestOnlyAuthorizedRequestsConsumeQuota(t *testing.T) {
+	key, jwks := signer(t)
+	v := NewVerifier(config(), &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return response(200, jwks), nil
+	})})
+	for _, mode := range []appconfig.AuthMode{appconfig.AuthBearer, appconfig.AuthOAuth} {
+		t.Run(string(mode), func(t *testing.T) {
+			c := serverConfig()
+			c.AuthMode = mode
+			c.CallsPerMinute = 1
+			c.BearerToken = strings.Repeat("a", 64)
+			h := Handler(c, nil, nil, v.Verify)
+			call := func(token string, want int) {
+				t.Helper()
+				w := rpc(t, h, token, "tools/list", map[string]any{})
+				if w.Code != want {
+					t.Fatalf("got %d, want %d", w.Code, want)
+				}
+				if want == 429 && w.Header().Get("Retry-After") == "" {
+					t.Fatal("missing retry interval")
+				}
+			}
+			call("invalid", 401)
+			token := c.BearerToken
+			if mode == appconfig.AuthOAuth {
+				wrongScope := claims()
+				wrongScope["scope"] = "read"
+				call(sign(t, key, wrongScope), 403)
+				token = sign(t, key, claims())
+			}
+			call(token, 200)
+			call("invalid", 401)
+			call(token, 429)
+		})
+	}
+}
+
+func TestMissingHandlerConfigurationFailsClosed(t *testing.T) {
+	c := serverConfig()
+	c.AuthMode = appconfig.AuthBearer
+	c.BaseURL = "https://["
+	h := Handler(c, nil, nil, nil)
+	for _, path := range []string{"/mcp", "/healthz"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "http://localhost"+path, nil))
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatal(path, w.Code)
+		}
+	}
+}
+
 func TestStreamableHTTPContract(t *testing.T) {
 	key, jwks := signer(t)
 	token := sign(t, key, claims())

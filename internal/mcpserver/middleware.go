@@ -79,11 +79,13 @@ func strictBody(next http.Handler) http.Handler {
 	})
 }
 
-func limits(c Config, next http.Handler) http.Handler {
-	u, _ := url.Parse(c.BaseURL)
-	var mu sync.Mutex
-	var calls []time.Time
+func requestLimits(c Config, next http.Handler) http.Handler {
+	u, err := url.Parse(c.BaseURL)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err != nil || u.Host == "" {
+			http.Error(w, "invalid_configuration", http.StatusServiceUnavailable)
+			return
+		}
 		host := r.Host
 		if h, _, err := net.SplitHostPort(host); err == nil {
 			host = h
@@ -96,12 +98,26 @@ func limits(c Config, next http.Handler) http.Handler {
 			http.Error(w, "invalid_origin", 403)
 			return
 		}
+		if r.ContentLength > MaxBodyBytes {
+			http.Error(w, "request_too_large", 413)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, MaxBodyBytes)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Count only requests that passed both authentication and scope checks.
+func limitCalls(perMinute int, next http.Handler) http.Handler {
+	var mu sync.Mutex
+	var calls []time.Time
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		now := time.Now()
 		for len(calls) > 0 && now.Sub(calls[0]) >= time.Minute {
 			calls = calls[1:]
 		}
-		allowed := len(calls) < c.CallsPerMinute
+		allowed := len(calls) < perMinute
 		if allowed {
 			calls = append(calls, now)
 		}
@@ -111,11 +127,6 @@ func limits(c Config, next http.Handler) http.Handler {
 			http.Error(w, "rate_limited", 429)
 			return
 		}
-		if r.ContentLength > MaxBodyBytes {
-			http.Error(w, "request_too_large", 413)
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, MaxBodyBytes)
 		next.ServeHTTP(w, r)
 	})
 }

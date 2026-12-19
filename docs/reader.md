@@ -117,7 +117,9 @@ go run ./cmd/mcp-telegram serve-local
 ```
 
 Из массива `sources` выберите нужный `source_id` по `title`, `kind` и,
-если есть, `username`. Одноимённые группы могут иметь разные ID.
+если есть, `username`. Если основной ник отсутствует, используется первый
+активный дополнительный ник. Фильтр `@` ищет источники с ником или символом
+`@` в названии. Одноимённые группы могут иметь разные ID.
 
 ### 2. Получить сообщения за период
 
@@ -213,6 +215,7 @@ go run ./cmd/mcp-telegram serve-local
 
 | Код | Действие |
 | --- | --- |
+| `telegram_reader_disabled` | Перед запуском `reader-login` задайте `TELEGRAM_READER_SOURCES`. При пустом списке сервер не регистрирует инструменты чтения |
 | `telegram_reader_login_required` | Выполните локальный вход и запустите сервер заново |
 | `telegram_web_setup_required` | Проверьте Node.js, установленный браузер, права на профиль и запуск из корня проекта. Повторите `npm ci --prefix web-reader --ignore-scripts` |
 | `telegram_web_login_cancelled` | Окно закрылось или время входа истекло. Повторите `reader-login` |
@@ -223,5 +226,7 @@ go run ./cmd/mcp-telegram serve-local
 | `telegram_source_unavailable` | Проверьте ID, настройки доступа и членство в группе |
 | `telegram_attachment_unavailable` | Снова прочитайте сообщение. Вложение могло измениться или исчезнуть |
 | `invalid_telegram_period` | Проверьте порядок дат, часовой пояс и целые секунды |
+| `invalid_telegram_page` | Задайте `limit` от 1 до 100. Для первой страницы опустите `before_id`, для последующих скопируйте `next_before_id` |
+| `invalid_telegram_file_request` | Скопируйте `message_id` и `attachment_id` из истории. Начните с `offset=0`, затем используйте `next_offset` из ответа |
 
 `/healthz` по-прежнему проверяет только сервер и журнал публикаций.

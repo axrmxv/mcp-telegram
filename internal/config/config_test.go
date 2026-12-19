@@ -34,6 +34,38 @@ func TestOptionalTelegraphToken(t *testing.T) {
 	}
 }
 
+func TestTokensAndEmptyURLFragments(t *testing.T) {
+	values := validEnvironment()
+	values["TELEGRAM_BOT_TOKEN"] = "123456789:abcDEF_123456789-test"
+	if _, err := parseEnvironment(values); err != nil {
+		t.Fatal("valid token rejected")
+	}
+	for _, field := range []string{"TELEGRAM_BOT_TOKEN", "TELEGRAPH_ACCESS_TOKEN"} {
+		t.Run(field, func(t *testing.T) {
+			bad := []string{"REPLACE_WITH_BOT_TOKEN", "REPLACE_WITH_TELEGRAPH_ACCESS_TOKEN", "synthetic-token-for-test ", "synthetic-token-for\ntest"}
+			if field == "TELEGRAM_BOT_TOKEN" {
+				for _, sep := range []string{"?", "#", "/", "%2F", "\\"} {
+					bad = append(bad, "synthetic-token-for"+sep+"tests")
+				}
+			}
+			for i, value := range bad {
+				values := validEnvironment()
+				values[field] = value
+				if _, err := parseEnvironment(values); err != ErrInvalid {
+					t.Fatal("invalid token accepted or unsafe error", i)
+				}
+			}
+		})
+	}
+	for _, field := range []string{"PUBLIC_BASE_URL", "OAUTH_ISSUER", "OAUTH_JWKS_URL"} {
+		values := validEnvironment()
+		values[field] += "#"
+		if _, err := parseEnvironment(values); err != ErrInvalid {
+			t.Fatal("empty fragment accepted", field)
+		}
+	}
+}
+
 func TestValidation(t *testing.T) {
 	valid, err := parseEnvironment(validEnvironment())
 	if err != nil || valid.AuthMode != AuthOAuth || valid.PublicationsPerHour != 6 || valid.CallsPerMinute != 60 {

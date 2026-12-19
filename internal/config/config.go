@@ -26,11 +26,13 @@ const (
 )
 
 var (
-	channelPattern = regexp.MustCompile(`^-100[0-9]+$`)
-	scopePattern   = regexp.MustCompile(`^[A-Za-z0-9:_-]+$`)
-	bearerPattern  = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
-	keyEnvPattern  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	sourcePattern  = regexp.MustCompile(`^(chat|channel):[1-9][0-9]{0,15}$`)
+	botTokenPattern       = regexp.MustCompile(`^[A-Za-z0-9:_-]{20,}$`)
+	telegraphTokenPattern = regexp.MustCompile(`^[!-~]+$`)
+	channelPattern        = regexp.MustCompile(`^-100[0-9]+$`)
+	scopePattern          = regexp.MustCompile(`^[A-Za-z0-9:_-]+$`)
+	bearerPattern         = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
+	keyEnvPattern         = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	sourcePattern         = regexp.MustCompile(`^(chat|channel):[1-9][0-9]{0,15}$`)
 )
 
 type Config struct {
@@ -168,7 +170,15 @@ func (c Config) Validate() error {
 	if c.ApprovalRequired && c.ReviewerID <= 0 {
 		return ErrInvalid
 	}
-	if len(c.BotToken) < 20 || !channelPattern.MatchString(c.Channel) || c.Database == "" {
+	// The bot token becomes part of a URL path. Telegraph tokens are opaque
+	// form fields and remain optional for preview and digest-only deployments.
+	if !botTokenPattern.MatchString(c.BotToken) || strings.HasPrefix(c.BotToken, "REPLACE_WITH_") {
+		return ErrInvalid
+	}
+	if c.TelegraphToken != "" && (!telegraphTokenPattern.MatchString(c.TelegraphToken) || strings.HasPrefix(c.TelegraphToken, "REPLACE_WITH_")) {
+		return ErrInvalid
+	}
+	if !channelPattern.MatchString(c.Channel) || c.Database == "" {
 		return ErrInvalid
 	}
 	if c.CallsPerMinute < 1 || c.CallsPerMinute > 600 || c.PublicationsPerHour < 1 || c.PublicationsPerHour > 100 {
@@ -188,7 +198,7 @@ func (c Config) Validate() error {
 		return ErrInvalid
 	}
 	u, err := url.Parse(c.BaseURL)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Path != "" || u.Opaque != "" {
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(c.BaseURL, "#") || u.Path != "" || u.Opaque != "" {
 		return ErrInvalid
 	}
 	localHTTP := c.AuthMode == AuthBearer && u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost" || u.Hostname() == "::1")
@@ -276,5 +286,5 @@ func (c Config) validateAIModels() error {
 
 func validHTTPSURL(value string) bool {
 	u, err := url.Parse(value)
-	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == ""
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && !u.ForceQuery && !strings.Contains(value, "#")
 }

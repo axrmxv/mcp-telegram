@@ -217,6 +217,14 @@ func TestProviderRequestsKeepModelEndpointAndSchema(t *testing.T) {
 	}
 }
 
+func TestChatAcceptsEmptyRefusal(t *testing.T) {
+	chat := providerResponse(t, "compatible", inputDraft())
+	body := strings.Replace(chat, `"refusal":null`, `"refusal":""`, 1)
+	if got, err := decodeChatResponse([]byte(body)); err != nil || got != inputDraft() {
+		t.Fatal("empty refusal rejected", err)
+	}
+}
+
 func TestProviderRejectsIncompleteAndInvalidOutput(t *testing.T) {
 	chat := providerResponse(t, "compatible", inputDraft())
 	anthropic := providerResponse(t, "anthropic", inputDraft())

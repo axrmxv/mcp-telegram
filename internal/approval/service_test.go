@@ -485,6 +485,88 @@ func TestApprovedBeforeCrashPublishesExactlyOnceAfterRestart(t *testing.T) {
 	f.public.calls(t, 1, 1)
 }
 
+func TestPublishedRetryDoesNotEditPrivateConfirmation(t *testing.T) {
+	f := fixture(t)
+	in := reviewInput()
+	d := f.submit(t, in)
+	handle(t, f.service, callback(d, "approve"))
+	delete(f.bot.edits, d.MessageID)
+	// Published receipts remain readable even when the adapter is unavailable.
+	f.service = approval.New(f.store, publication.NewArticlePublisher(f.store, nil, nil, reviewChannel, 100), f.bot, reviewEditor, reviewChannel)
+	got, err := f.service.PublishArticle(t.Context(), in)
+	if err != nil || got.Status != publication.ArticlePublished || got.MessageID != 901 {
+		t.Fatal(got, err)
+	}
+	if _, edited := f.bot.edits[d.MessageID]; edited {
+		t.Fatal("retry edited the private confirmation")
+	}
+	f.public.calls(t, 1, 1)
+}
+
+type cancelPublisher struct {
+	approval.Publisher
+	cancel    context.CancelFunc
+	afterSend bool
+}
+
+func (p cancelPublisher) PublishArticle(ctx context.Context, in publication.ArticleRequest) (publication.ArticleStatus, error) {
+	if p.afterSend {
+		if _, err := p.Publisher.PublishArticle(ctx, in); err != nil {
+			return publication.ArticleStatus{}, err
+		}
+	}
+	p.cancel()
+	return publication.ArticleStatus{}, ctx.Err()
+}
+
+func TestCanceledPublicationKeepsDecisionAndReceiptForRecovery(t *testing.T) {
+	for _, afterSend := range []bool{false, true} {
+		t.Run(map[bool]string{false: "before send", true: "after receipt"}[afterSend], func(t *testing.T) {
+			f := fixture(t)
+			in := reviewInput()
+			d := f.submit(t, in)
+			if _, changed, err := f.store.DecideReview(t.Context(), d.Token, reviewEditor, d.MessageID, true); err != nil || !changed {
+				t.Fatal(changed, err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			p := cancelPublisher{publication.NewArticlePublisher(f.store, f.public, f.public, reviewChannel, 100), cancel, afterSend}
+			s := approval.New(f.store, p, f.bot, reviewEditor, reviewChannel)
+			if _, err := s.PublishArticle(ctx, in); !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+			if _, edited := f.bot.edits[d.MessageID]; edited || f.draft(t, in.PublicationID).Finished {
+				t.Fatal("cancellation was reported as a final failure")
+			}
+			f.restart(t)
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			f.bot.poll = func(context.Context, int64) ([]approval.Update, error) { stop(); return nil, nil }
+			f.service.Run(ctx)
+			if !f.draft(t, in.PublicationID).Finished || !strings.Contains(f.bot.edits[d.MessageID], "published") {
+				t.Fatal("recovery did not confirm delivery")
+			}
+			f.public.calls(t, 1, 1)
+		})
+	}
+}
+
+func TestUnknownAndUnavailableButtonsHaveAccurateAnswers(t *testing.T) {
+	f := fixture(t)
+	d := f.submit(t, reviewInput())
+	handle(t, f.service, callback(d, "reject"))
+	for _, data := range []string{"unknown", "unknown:" + d.Token, "show:" + d.Token} {
+		before := len(f.bot.answers)
+		u := callback(d, "show")
+		u.Callback.Data = data
+		handle(t, f.service, u)
+		if len(f.bot.answers) != before+1 || strings.Contains(f.bot.answers[before], "Открываю") {
+			t.Fatal("missing or misleading answer", f.bot.answers)
+		}
+	}
+	f.public.calls(t, 1, 0)
+}
+
 func TestUnknownPublicOutcomeIsNeverAutomaticallyRepeated(t *testing.T) {
 	f := fixture(t)
 	in := reviewInput()

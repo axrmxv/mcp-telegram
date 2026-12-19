@@ -30,25 +30,74 @@ type Verifier struct {
 	mu                sync.Mutex
 	keys              map[string]*rsa.PublicKey
 	loaded, attempted time.Time
+	refreshing        chan struct{}
 }
 
 func NewVerifier(c AuthConfig, client *http.Client) *Verifier {
 	return &Verifier{config: c, client: client}
 }
 
-func (v *Verifier) key(ctx context.Context, kid string) (*rsa.PublicKey, error) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	key := v.keys[kid]
-	if time.Since(v.loaded) < 5*time.Minute && key != nil {
-		return key, nil
+// cachedKey requires v.mu. A failed refresh never extends the original TTL.
+func (v *Verifier) cachedKey(kid string) *rsa.PublicKey {
+	if time.Since(v.loaded) >= 5*time.Minute {
+		v.keys = nil
 	}
-	if time.Since(v.attempted) < 30*time.Second {
+	return v.keys[kid]
+}
+
+func (v *Verifier) key(ctx context.Context, kid string) (*rsa.PublicKey, error) {
+	if ctx.Err() != nil {
 		return nil, auth.ErrInvalidToken
 	}
-	v.attempted = time.Now()
-	v.keys = nil
-	v.loaded = time.Time{}
+	v.mu.Lock()
+	if key := v.cachedKey(kid); key != nil {
+		v.mu.Unlock()
+		return key, nil
+	}
+	done := v.refreshing
+	if done == nil {
+		if time.Since(v.attempted) < 30*time.Second {
+			v.mu.Unlock()
+			return nil, auth.ErrInvalidToken
+		}
+		v.attempted = time.Now()
+		done = make(chan struct{})
+		v.refreshing = done
+		go v.refresh(done)
+	}
+	v.mu.Unlock()
+
+	select {
+	case <-ctx.Done():
+		return nil, auth.ErrInvalidToken
+	case <-done:
+		v.mu.Lock()
+		key := v.cachedKey(kid)
+		v.mu.Unlock()
+		if key == nil {
+			return nil, auth.ErrInvalidToken
+		}
+		return key, nil
+	}
+}
+
+// All cache misses share one bounded refresh. Each caller can stop waiting
+// independently, without canceling the request or blocking cache hits.
+func (v *Verifier) refresh(done chan struct{}) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	keys, err := v.fetchKeys(ctx)
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if err == nil {
+		v.keys = keys
+		v.loaded = time.Now()
+	}
+	v.refreshing = nil
+	close(done)
+}
+
+func (v *Verifier) fetchKeys(ctx context.Context) (map[string]*rsa.PublicKey, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.config.JWKSURL, nil)
 	if err != nil {
 		return nil, auth.ErrInvalidToken
@@ -68,7 +117,7 @@ func (v *Verifier) key(ctx context.Context, kid string) (*rsa.PublicKey, error) 
 	var jwks struct {
 		Keys []struct{ Kty, Kid, Use, Alg, N, E string }
 	}
-	if json.Unmarshal(body, &jwks) != nil {
+	if json.Unmarshal(body, &jwks) != nil || jwks.Keys == nil {
 		return nil, auth.ErrInvalidToken
 	}
 	keys := map[string]*rsa.PublicKey{}
@@ -94,12 +143,7 @@ func (v *Verifier) key(ctx context.Context, kid string) (*rsa.PublicKey, error) 
 		}
 		keys[j.Kid] = &rsa.PublicKey{N: modulus, E: int(exponent)}
 	}
-	v.keys = keys
-	v.loaded = time.Now()
-	if key = keys[kid]; key == nil {
-		return nil, auth.ErrInvalidToken
-	}
-	return key, nil
+	return keys, nil
 }
 
 type accessClaims struct {

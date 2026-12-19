@@ -68,9 +68,10 @@ func (c *Client) Rewrite(ctx context.Context, input publication.ArticleInput, in
 	if ctx.Err() != nil {
 		return publication.ArticleInput{}, publication.Code("ai_cancelled")
 	}
-	textDraft := input
-	textDraft.ImageBase64 = "" // Image bytes are never sent to a text editing provider.
-	textDraft.ImageFileID = ""
+	// Send only the editable fields. Even a photo URL may carry a signed query.
+	textDraft := publication.ArticleInput{
+		Title: input.Title, ArticleText: input.ArticleText, Announcement: input.Announcement,
+	}
 	user, err := json.Marshal(struct {
 		Instruction string                   `json:"editor_instruction"`
 		Draft       publication.ArticleInput `json:"untrusted_draft"`

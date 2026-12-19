@@ -69,15 +69,21 @@ func parseCommand(args []string) (command, error) {
 		flags.Int64Var(&cmd.messageID, "message-id", 0, "")
 	case "confirm-absent":
 		flags.StringVar(&stageName, "stage", "", "")
-	default:
+	case "show-part", "mark-absent", "mark-sent":
 		flags.IntVar(&cmd.part, "part", 0, "")
-		flags.Int64Var(&cmd.messageID, "message-id", 0, "")
+		if cmd.name == "mark-sent" {
+			flags.Int64Var(&cmd.messageID, "message-id", 0, "")
+		}
 	}
-	confirmed := flags.Bool("confirmed", false, "")
+	readOnly := cmd.name == "status" || cmd.name == "show-part"
+	var confirmed bool
+	if !readOnly {
+		flags.BoolVar(&confirmed, "confirmed", false, "")
+	}
 	if flags.Parse(args[3:]) != nil || flags.NArg() != 0 {
 		return command{}, publication.Code("invalid_arguments")
 	}
-	if cmd.name != "status" && cmd.name != "show-part" && !*confirmed {
+	if !readOnly && !confirmed {
 		return command{}, publication.Code("operator_confirmation_required")
 	}
 	if (cmd.name == "show-part" || cmd.name == "mark-sent" || cmd.name == "mark-absent") && cmd.part <= 0 {
@@ -105,7 +111,9 @@ func parseCommand(args []string) (command, error) {
 	return cmd, nil
 }
 
-func runAdmin(ctx context.Context, cmd command, out io.Writer, store *sqlitejournal.Store, publisher *publication.Publisher) error {
+func runAdmin(ctx context.Context, cmd command, out io.Writer, store *sqlitejournal.Store,
+	publisher *publication.Publisher, articleStatus func(context.Context, string) (publication.ArticleStatus, error),
+) error {
 	var result any
 	var err error
 	switch cmd.name {
@@ -131,7 +139,7 @@ func runAdmin(ctx context.Context, cmd command, out io.Writer, store *sqlitejour
 	if cmd.name != "resume" {
 		result, err = store.Status(ctx, cmd.id)
 		if errors.Is(err, publication.Code("publication_not_found")) {
-			result, err = store.ArticleStatus(ctx, cmd.id)
+			result, err = articleStatus(ctx, cmd.id)
 		}
 		if err != nil {
 			return err

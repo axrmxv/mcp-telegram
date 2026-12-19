@@ -55,3 +55,32 @@ func TestTextModelPreservesTelegramPhotoWithoutReceivingItsID(t *testing.T) {
 		t.Fatal("text rewrite lost Telegram photo", err)
 	}
 }
+
+func TestProvidersNeverReceivePhotoURL(t *testing.T) {
+	for _, provider := range []string{"openai", "compatible", "anthropic"} {
+		t.Run(provider, func(t *testing.T) {
+			in := inputDraft()
+			in.ImageURL = "https://example.com/image.jpg?signature=test-marker"
+			result := inputDraft()
+			result.Title = "Новый заголовок"
+			client, err := NewProvider(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if bytes.Contains(body, []byte("image_url")) || bytes.Contains(body, []byte("test-marker")) ||
+					bytes.Contains(body, []byte("example.com/image.jpg")) || !bytes.Contains(body, []byte(`has_image\":true`)) {
+					t.Fatal("provider received photo URL or lost photo constraint")
+				}
+				return rawResponse(200, providerResponse(t, provider, result)), nil
+			})}, providerConfig(provider))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := client.Rewrite(t.Context(), in, "Измени заголовок")
+			if err != nil || got.ImageURL != in.ImageURL || got.Title != result.Title {
+				t.Fatal("rewrite lost photo or edited text", err)
+			}
+		})
+	}
+}

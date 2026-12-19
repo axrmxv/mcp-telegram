@@ -62,6 +62,10 @@ func TestInvalidCommandDoesNotRecoverJournal(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"admin", "typo", "interrupted"},
+		{"admin", "status", "interrupted", "--part", "1"},
+		{"admin", "show-part", "interrupted", "--part", "1", "--confirmed"},
+		{"admin", "mark-absent", "interrupted", "--part", "1", "--message-id", "123", "--confirmed"},
+		{"admin", "resume", "interrupted", "--part", "1", "--confirmed"},
 		{"admin", "resume", "interrupted"},
 		{"admin", "mark-sent", "interrupted", "--part", "1", "--message-id", "0", "--confirmed"},
 		{"admin", "show-part", "interrupted", "--part", "-1"},

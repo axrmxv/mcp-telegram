@@ -32,16 +32,17 @@ type Sender interface {
 // Publisher owns accepted deliveries independently of individual MCP requests.
 // Call Close before closing its journal or HTTP client.
 type Publisher struct {
-	journal Journal
-	sender  Sender
-	limit   int
-	ctx     context.Context
-	cancel  context.CancelFunc
-	mu      sync.Mutex
-	closed  bool
-	workers sync.WaitGroup
-	serial  chan struct{}
-	wait    func(context.Context, time.Duration) error
+	journal  Journal
+	sender   Sender
+	limit    int
+	ctx      context.Context
+	cancel   context.CancelFunc
+	mu       sync.Mutex
+	closed   bool
+	workers  sync.WaitGroup
+	serial   chan struct{}
+	nextPart time.Time // protected by serial, including between digests
+	wait     func(context.Context, time.Duration) error
 }
 
 func NewPublisher(journal Journal, sender Sender, limit int) *Publisher {
@@ -157,13 +158,24 @@ func (p *Publisher) deliver(id string) {
 		return
 	}
 	for _, part := range parts {
+		if delay := time.Until(p.nextPart); delay > 0 {
+			if err := p.wait(p.ctx, delay); err != nil {
+				return
+			}
+		}
 		if err := p.sendPart(id, part); err != nil {
 			return
 		}
-		if err := p.wait(p.ctx, partInterval); err != nil {
-			return
-		}
+		p.nextPart = time.Now().Add(partInterval)
 	}
+}
+
+// Shutdown cancels delivery, but a response already received still belongs in
+// the journal. Keep the write bounded and release its timer before any retry.
+func (p *Publisher) finishPart(id string, number int, state PartState, messageID *int64, code *string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(p.ctx), journalTimeout)
+	defer cancel()
+	return p.journal.SetPart(ctx, id, number, state, messageID, code)
 }
 
 func (p *Publisher) sendPart(id string, part PendingPart) error {
@@ -173,10 +185,10 @@ func (p *Publisher) sendPart(id string, part PendingPart) error {
 		}
 		messageID, err := p.sender.Send(p.ctx, part.Text)
 		if err == nil {
-			return p.journal.SetPart(p.ctx, id, part.Number, PartSent, &messageID, nil)
+			return p.finishPart(id, part.Number, PartSent, &messageID, nil)
 		}
 		failure := classifyFailure(err)
-		if err := p.journal.SetPart(p.ctx, id, part.Number, failure.Outcome, nil, &failure.Code); err != nil {
+		if err := p.finishPart(id, part.Number, failure.Outcome, nil, &failure.Code); err != nil {
 			return err
 		}
 		if failure.Outcome != PartFailed || failure.RetryAfter == nil || *failure.RetryAfter < 0 || *failure.RetryAfter > 10*time.Second || attempt == maxAttempts-1 {

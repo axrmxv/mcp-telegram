@@ -221,6 +221,33 @@ func TestRewriteRejectsMismatchedSessionAndInvalidOutput(t *testing.T) {
 	}
 }
 
+func TestOneOffRewriteRechecksQueueAndExplicitSelection(t *testing.T) {
+	s := testStore(t)
+	in, prompt := rewriteEdit(t, s, 123, "rewrite:one", strings.Repeat("a", 32))
+	oneOff := prompt
+	oneOff.PromptID = 0
+	if started, err := s.BeginRewrite(t.Context(), 123, oneOff, 100); started || !errors.Is(err, publication.Code("review_changed")) {
+		t.Fatal("ignored explicit selection", started, err)
+	}
+	if err := s.CancelEdit(t.Context(), 123); err != nil {
+		t.Fatal(err)
+	}
+	if started, err := s.BeginRewrite(t.Context(), 123, oneOff, 100); !started || err != nil {
+		t.Fatal(started, err)
+	}
+	other := in
+	other.PublicationID = "rewrite:two"
+	if _, _, err := s.CreateReview(t.Context(), other, 123, strings.Repeat("b", 32)); err != nil {
+		t.Fatal(err)
+	}
+	if started, err := s.BeginRewrite(t.Context(), 123, oneOff, 101); started || !errors.Is(err, publication.Code("review_changed")) {
+		t.Fatal("ambiguous request reached model", started, err)
+	}
+	if _, err := s.ApplyRewrite(t.Context(), 123, oneOff, 100, in, strings.Repeat("c", 32)); !errors.Is(err, publication.Code("review_changed")) {
+		t.Fatal("applied implicit rewrite after queue changed", err)
+	}
+}
+
 func TestRewriteCannotApplyAfterDecisionOrSessionChange(t *testing.T) {
 	for _, transition := range []string{"approved", "rejected", "cancelled", "new_prompt", "new_revision"} {
 		t.Run(transition, func(t *testing.T) {

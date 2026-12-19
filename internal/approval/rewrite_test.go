@@ -3,6 +3,7 @@ package approval_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -182,6 +183,83 @@ func TestSinglePendingDraftAcceptsPlainInstruction(t *testing.T) {
 		t.Fatalf("plain instruction replayed %d times", r.count())
 	}
 	f.public.calls(t, 1, 0)
+}
+
+func TestUnpromptedRewriteDoesNotSelectDraftForNextMessage(t *testing.T) {
+	for _, scenario := range []string{"refusal", "invalid instruction", "rate limit"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := fixture(t)
+			first := f.submit(t, reviewInput())
+			r := &fakeRewriter{err: publication.Code("ai_refused")}
+			f.service.SetRewriter(r)
+			instruction := "Сократи пост"
+			switch scenario {
+			case "invalid instruction":
+				instruction = strings.Repeat("а", 4001)
+			case "rate limit":
+				for id := int64(1); id <= 20; id++ {
+					handle(t, f.service, instructionMessage(id, instruction, 0))
+				}
+			}
+			handle(t, f.service, instructionMessage(21, instruction, 0))
+			if _, err := f.store.GetEdit(t.Context(), reviewEditor); !errors.Is(err, publication.Code("edit_not_started")) {
+				t.Fatal("implicit choice persisted", err)
+			}
+			f.restart(t)
+			r = &fakeRewriter{result: rewrittenInput()}
+			f.service.SetRewriter(r)
+			other := reviewInput()
+			other.PublicationID = "approval:test:02"
+			second := f.submit(t, other)
+			handle(t, f.service, instructionMessage(22, "Перепиши заголовок", 0))
+			if r.count() != 0 || !strings.Contains(f.bot.messages[len(f.bot.messages)-1].text, "/pending") {
+				t.Fatal("second instruction did not ask for a draft")
+			}
+			assertSameDraft(t, f.draft(t, first.Request.PublicationID), first)
+			assertSameDraft(t, f.draft(t, second.Request.PublicationID), second)
+		})
+	}
+}
+
+func TestRewriteCancellationDistinguishesShutdownFromProviderTimeout(t *testing.T) {
+	for _, shutdown := range []bool{false, true} {
+		t.Run(map[bool]string{false: "provider timeout", true: "shutdown"}[shutdown], func(t *testing.T) {
+			f := fixture(t)
+			d := f.submit(t, reviewInput())
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			r := &fakeRewriter{work: func(context.Context) error {
+				if shutdown {
+					cancel()
+				}
+				return publication.Code("ai_cancelled")
+			}}
+			f.service.SetRewriter(r)
+			u := instructionMessage(751, "Сократи текст", 0)
+			err := f.service.Handle(ctx, u)
+			if !errors.Is(err, ctx.Err()) {
+				t.Fatalf("handling instruction: %v, want %v", err, ctx.Err())
+			}
+			f.restart(t)
+			f.service.SetRewriter(r)
+			wantState, wantSent := "failed", f.bot.sent()
+			if shutdown {
+				wantState = "interrupted"
+				wantSent++
+			}
+			if state, err := f.store.RewriteState(t.Context(), reviewEditor, u.Message.ID); err != nil || state != wantState {
+				t.Fatalf("state = %q, err = %v, want %q", state, err, wantState)
+			}
+			handle(t, f.service, u)
+			if r.count() != 1 || f.bot.sent() != wantSent {
+				t.Fatal("unexpected replay or notification count", r.count(), f.bot.sent())
+			}
+			if _, err := f.store.GetEdit(t.Context(), reviewEditor); !errors.Is(err, publication.Code("edit_not_started")) {
+				t.Fatal("automatic selection survived restart", err)
+			}
+			assertSameDraft(t, f.draft(t, d.Request.PublicationID), d)
+		})
+	}
 }
 
 func TestRewriteDoesNotGuessBetweenDraftsOrUnrelatedReplies(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -63,4 +64,37 @@ func TestCanceledCallerDoesNotClaimNewPublication(t *testing.T) {
 	if _, err := p.Publish(ctx, digest()); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
+}
+
+type timingJournal struct{ journalStub }
+
+func (*timingJournal) Pending(context.Context, string) ([]PendingPart, error) {
+	return []PendingPart{{Number: 1, Text: "post"}}, nil
+}
+
+func (*timingJournal) Stop(context.Context, string) error { return nil }
+
+type timedSender struct{ times []time.Time }
+
+func (s *timedSender) Send(context.Context, string) (int64, error) {
+	s.times = append(s.times, time.Now())
+	return int64(len(s.times)), nil
+}
+
+func TestDigestIntervalIsPaidBeforeNextSend(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sender := &timedSender{}
+		p := NewPublisher(&timingJournal{}, sender, 6)
+		defer p.Close()
+		start := time.Now()
+		p.deliver("first")
+		if time.Since(start) != 0 {
+			t.Fatal("delayed completion after last part")
+		}
+		time.Sleep(100 * time.Millisecond)
+		p.deliver("second")
+		if len(sender.times) != 2 || sender.times[1].Sub(sender.times[0]) != partInterval || time.Since(start) != partInterval {
+			t.Fatal("unexpected inter-digest delay", sender.times)
+		}
+	})
 }

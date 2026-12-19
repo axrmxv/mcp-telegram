@@ -34,6 +34,33 @@ func TestArticleCommandValidationBeforeOpeningJournal(t *testing.T) {
 	}
 }
 
+func TestOfflineStatusIncludesReviewWithoutPage(t *testing.T) {
+	ctx := t.Context()
+	cfg := testConfig(t)
+	cfg.ApprovalRequired, cfg.ReviewerID = true, 123
+	store, err := sqlitejournal.Open(ctx, cfg.Database, cfg.Channel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := publication.ArticleRequest{
+		PublicationID: "review:offline",
+		ArticleInput:  publication.ArticleInput{Title: "Title", ArticleText: "Private draft", Announcement: "Post"},
+	}
+	_, _, err = store.CreateReview(ctx, in, cfg.ReviewerID, strings.Repeat("a", 32))
+	if closeErr := store.Close(); err != nil || closeErr != nil {
+		t.Fatal(err, closeErr)
+	}
+	var out bytes.Buffer
+	if err := runConfigured(ctx, command{name: "status", id: in.PublicationID}, &out, cfg, ""); err != nil {
+		t.Fatal(err)
+	}
+	var got publication.ArticleStatus
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || got.Status != publication.ArticleNeedsReview ||
+		got.NextAction != "open_draft_in_bot" || got.Stage != "review" || strings.Contains(out.String(), in.ArticleText) {
+		t.Fatal(got, err)
+	}
+}
+
 func TestOfflineArticleReconciliation(t *testing.T) {
 	const (
 		id   = "ai:agent-eval"

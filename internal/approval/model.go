@@ -20,7 +20,8 @@ type Draft struct {
 
 type Edit struct {
 	PublicationID, Token, Field string
-	PromptID                    int64
+	// Zero for a one-off instruction without a bot prompt or saved edit session.
+	PromptID int64
 }
 type Button struct {
 	Text string `json:"text"`
