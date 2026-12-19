@@ -53,7 +53,7 @@ func TestWorkerProcess(t *testing.T) {
 			if req.IncludeAuthorPhone {
 				phone = "12025550123"
 			}
-			fmt.Printf(`{"result":{"source":{"source_id":"channel:1"},"messages":[{"message_id":88,"author_id":"user:42","author_phone":%q,"text":"caption"}]}}`+"\n", phone)
+			fmt.Printf(`{"result":{"source":{"source_id":"channel:1"},"messages":[{"message_id":88,"author_id":"user:42","author_name":"Анна","author_username":"anna_test","author_phone":%q,"text":"caption"}]}}`+"\n", phone)
 		case "file":
 			fmt.Println(`{"result":{"attachment":{"attachment_id":"photo:88","size_bytes":1048579},"data":"AQID"}}`)
 		default:
@@ -105,6 +105,7 @@ func TestWebReaderProtocolAndRestrictions(t *testing.T) {
 	in := reader.HistoryInput{SourceID: "channel:1", From: "1970-01-01T00:01:00Z", To: "1970-01-01T00:02:00Z"}
 	page, err := r.History(ctx, in)
 	if err != nil || len(page.Messages) != 1 || page.Messages[0].ID != 88 ||
+		page.Messages[0].AuthorName != "Анна" || page.Messages[0].AuthorUsername != "anna_test" ||
 		page.Messages[0].AuthorID != "user:42" || page.Messages[0].AuthorPhone != "" {
 		t.Fatal(page, err)
 	}

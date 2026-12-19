@@ -22,7 +22,7 @@ func (fakeReader) History(_ context.Context, in reader.HistoryInput) (reader.Pag
 	if in.SourceID != "chat:1" {
 		return reader.Page{}, errors.New("secret-session")
 	}
-	msg := reader.Message{ID: 7, AuthorID: "user:42", Text: "caption"}
+	msg := reader.Message{ID: 7, AuthorID: "user:42", AuthorName: "Anna Test", AuthorUsername: "anna_test", Text: "caption"}
 	if in.IncludeAuthorPhone {
 		msg.AuthorPhone = "12025550123"
 	}
@@ -89,6 +89,7 @@ func TestOptionalReaderTools(t *testing.T) {
 	}
 	args := map[string]any{"source_id": "chat:1", "from": "2026-01-01T00:00:00Z", "to": "2026-02-01T00:00:00Z"}
 	if body := call("read_telegram_messages", args); !strings.Contains(body, "caption") ||
+		!strings.Contains(body, `"author_name":"Anna Test"`) || !strings.Contains(body, `"author_username":"anna_test"`) ||
 		!strings.Contains(body, `"author_id":"user:42"`) || strings.Contains(body, "author_phone") {
 		t.Fatal(body)
 	}

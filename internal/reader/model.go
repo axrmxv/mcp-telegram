@@ -34,14 +34,16 @@ type HistoryInput struct {
 }
 
 type Message struct {
-	ID          int         `json:"message_id"`
-	AuthorID    string      `json:"author_id,omitempty"`
-	AuthorPhone string      `json:"author_phone,omitempty"`
-	Date        string      `json:"date"`
-	Text        string      `json:"text"`
-	URL         string      `json:"url,omitempty"`
-	AlbumID     string      `json:"album_id,omitempty"`
-	Attachment  *Attachment `json:"attachment,omitempty"`
+	ID             int         `json:"message_id"`
+	AuthorID       string      `json:"author_id,omitempty"`
+	AuthorName     string      `json:"author_name,omitempty"`
+	AuthorUsername string      `json:"author_username,omitempty"`
+	AuthorPhone    string      `json:"author_phone,omitempty"`
+	Date           string      `json:"date"`
+	Text           string      `json:"text"`
+	URL            string      `json:"url,omitempty"`
+	AlbumID        string      `json:"album_id,omitempty"`
+	Attachment     *Attachment `json:"attachment,omitempty"`
 }
 
 type Page struct {
