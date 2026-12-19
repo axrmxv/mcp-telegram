@@ -14,18 +14,37 @@ import (
 )
 
 type Service struct {
-	journal      Journal
-	publisher    Publisher
-	bot          Bot
-	editor       int64
-	channel      string
-	rewriter     Rewriter
-	models       []ModelOption
-	defaultModel string
+	OperationCallback func(context.Context, *Callback) error
+	targets           *publication.Targets
+	journal           Journal
+	publisher         Publisher
+	bot               Bot
+	editor            int64
+	channel           string
+	rewriter          Rewriter
+	models            []ModelOption
+	defaultModel      string
 }
 
 func New(j Journal, p Publisher, b Bot, editor int64, channel string) *Service {
 	return &Service{journal: j, publisher: p, bot: b, editor: editor, channel: channel}
+}
+
+func (s *Service) SetTargets(t *publication.Targets) { s.targets = t }
+
+func (s *Service) reviewDestination(d Draft) string {
+	if s.targets == nil {
+		return "Канал: " + s.channel
+	}
+	route, err := s.targets.Check(d.ChatID, d.MessageThreadID)
+	if err != nil {
+		return "Недоступный адресат " + d.ChatID
+	}
+	label := fmt.Sprintf("%s (%s)\n%s · %s", route.Name, route.Type, route.TargetChatID, route.ChatID)
+	if route.MessageThreadID != 0 {
+		label += fmt.Sprintf("\nТема %d", route.MessageThreadID)
+	}
+	return label
 }
 
 // SetRewriter configures optional AI editing before handling updates.
@@ -76,6 +95,10 @@ func (s *Service) ArticleStatus(ctx context.Context, id string) (publication.Art
 	if err != nil {
 		return publication.ArticleStatus{}, err
 	}
+	return s.reviewStatus(ctx, id, d)
+}
+
+func (s *Service) reviewStatus(ctx context.Context, id string, d Draft) (publication.ArticleStatus, error) {
 	current, statusErr := s.publisher.ArticleStatus(ctx, id)
 	if statusErr != nil && !errors.Is(statusErr, publication.Code("publication_not_found")) {
 		return publication.ArticleStatus{}, statusErr
@@ -86,7 +109,11 @@ func (s *Service) ArticleStatus(ctx context.Context, id string) (publication.Art
 	if statusErr == nil && (current.Status == publication.ArticleNeedsReview || current.Status == publication.ArticlePublishing) {
 		return current, nil
 	}
-	status := publication.ArticleStatus{PublicationID: id, Type: "article", Stage: "review", ChatID: s.channel, Status: "awaiting_approval", NextAction: "approve_or_edit_in_telegram"}
+	chat := d.ChatID
+	if s.targets == nil {
+		chat = s.channel
+	}
+	status := publication.ArticleStatus{PublicationID: id, Type: "article", Stage: "review", ChatID: chat, MessageThreadID: d.MessageThreadID, Status: "awaiting_approval", NextAction: "approve_or_edit_in_telegram"}
 	switch d.State {
 	case "pending":
 		if d.MessageID == 0 {
@@ -145,9 +172,20 @@ func (s *Service) deliver(ctx context.Context, d Draft) error {
 	if image != "" && d.ImageFileID != "" {
 		image = d.ImageFileID
 	}
-	fileID, err := s.bot.SendPost(ctx, preview.Announcement, image)
-	if err == nil && image != "" {
-		if fileID == "" {
+	var fileID string
+	if preview.Extended() {
+		if bot, ok := s.bot.(interface {
+			SendReviewContent(context.Context, publication.ArticlePreview, string) (string, error)
+		}); ok {
+			fileID, err = bot.SendReviewContent(ctx, preview, d.ImageFileID)
+		} else {
+			err = publication.Code("content_not_supported")
+		}
+	} else {
+		fileID, err = s.bot.SendPost(ctx, preview.Announcement, image)
+	}
+	if err == nil && (image != "" || len(preview.Media) > 0) {
+		if _, pinErr := publication.ReviewFileIDs(fileID, len(preview.Media)); pinErr != nil {
 			err = publication.Code("invalid_review_response")
 		} else {
 			save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -157,12 +195,18 @@ func (s *Service) deliver(ctx context.Context, d Draft) error {
 	}
 	if err == nil {
 		buttons := [][]Button{{{"Опубликовать", "approve:" + d.Token}, {"Отклонить", "reject:" + d.Token}}}
-		if s.rewriter != nil {
+		if s.rewriter != nil && preview.EditableText() {
 			buttons = append(buttons, []Button{{"Правки словами", "rewrite:" + d.Token}})
 		}
-		buttons = append(buttons, []Button{{"Изменить пост", "post:" + d.Token}, {"Изменить картинку", "image:" + d.Token}})
+		if preview.EditableText() {
+			edits := []Button{{"Изменить пост", "post:" + d.Token}}
+			if len(preview.Media) == 0 {
+				edits = append(edits, Button{"Изменить картинку", "image:" + d.Token})
+			}
+			buttons = append(buttons, edits)
+		}
 		buttons = append(buttons, []Button{{"☰ Меню", "menu:open"}})
-		messageID, err = s.bot.Send(ctx, fmt.Sprintf("%s\nКанал: %s\nВерсия %d. Опубликовать этот пост в канале?", d.Request.PublicationID, s.channel, d.Revision), buttons, false)
+		messageID, err = s.bot.Send(ctx, fmt.Sprintf("%s\n%s\nВерсия %d. Опубликовать этот пост?", d.Request.PublicationID, s.reviewDestination(d)+reviewDetails(preview), d.Revision), buttons, false)
 	}
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -234,6 +278,9 @@ func (s *Service) callback(ctx context.Context, c *Callback) error {
 		_ = s.bot.Answer(ctx, c.ID, "Недоступно")
 		return nil
 	}
+	if strings.HasPrefix(c.Data, "op:") && s.OperationCallback != nil && c.Message.ID > 0 {
+		return s.OperationCallback(ctx, c)
+	}
 	if strings.HasPrefix(c.Data, "menu:") {
 		if c.Message.ID <= 0 {
 			return s.bot.Answer(ctx, c.ID, "Откройте меню командой /menu.")
@@ -276,6 +323,11 @@ func (s *Service) callback(ctx context.Context, c *Callback) error {
 	}
 	switch action {
 	case "approve", "reject":
+		if action == "approve" && s.targets != nil {
+			if _, err := s.targets.Check(d.ChatID, d.MessageThreadID); err != nil {
+				return s.bot.Answer(ctx, c.ID, "target_not_allowed — публикация в этот чат или тему запрещена.")
+			}
+		}
 		next, changed, e := s.journal.DecideReview(ctx, token, s.editor, c.Message.ID, action == "approve")
 		if e != nil {
 			if errors.Is(e, publication.Code("publication_not_found")) || errors.Is(e, publication.Code("invalid_review_callback")) {
@@ -306,6 +358,9 @@ func (s *Service) callback(ctx context.Context, c *Callback) error {
 		_ = s.bot.Answer(ctx, c.ID, "Отклонено")
 		_ = s.bot.Edit(ctx, next.MessageID, "Отклонено. Пост в канал не отправлен.\n"+next.Request.PublicationID)
 	case "rewrite", "post", "image":
+		if !d.Request.EditableText() || action == "image" && len(d.Request.Media) > 0 {
+			return s.bot.Answer(ctx, c.ID, "Эта правка недоступна для данного типа сообщения.")
+		}
 		if d.State != "pending" {
 			_ = s.bot.Answer(ctx, c.ID, "Правки доступны только до согласования.")
 			return nil
@@ -426,6 +481,9 @@ func (s *Service) message(ctx context.Context, m *Message) error {
 			return err
 		}
 	case "post":
+		if input.Announcement != text {
+			input.Entities = nil
+		}
 		input.Announcement = text
 	default:
 		return publication.Code("invalid_edit_field")

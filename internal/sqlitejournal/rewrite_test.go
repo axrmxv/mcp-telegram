@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -73,7 +74,7 @@ func TestReviewEditMigrationPreservesActiveSessions(t *testing.T) {
 	if got, err := s.GetEdit(t.Context(), 123); err != nil || got != e {
 		t.Fatal("migration lost active edit", got, err)
 	}
-	if got, err := s.Review(t.Context(), in.PublicationID); err != nil || got.Request != in || got.State != "pending" || got.MessageID != 40 {
+	if got, err := s.Review(t.Context(), in.PublicationID); err != nil || !reflect.DeepEqual(got.Request, in) || got.State != "pending" || got.MessageID != 40 {
 		t.Fatal("migration altered review", got, err)
 	}
 	e.Field = "instruction"
@@ -128,7 +129,7 @@ func TestRewriteAppliesOneRevisionAndPreservesMCPIdentity(t *testing.T) {
 	newToken := strings.Repeat("b", 32)
 	d, err := s.ApplyRewrite(t.Context(), 123, e, 100, updated, newToken)
 	original, _ := json.Marshal(in)
-	if err != nil || d.Request != updated || d.Original != string(original) || d.State != "preparing" || d.Revision != 2 || d.MessageID != 0 || d.Token != newToken {
+	if err != nil || !reflect.DeepEqual(d.Request, updated) || d.Original != string(original) || d.State != "preparing" || d.Revision != 2 || d.MessageID != 0 || d.Token != newToken {
 		t.Fatal("wrong rewritten draft", d, err)
 	}
 	requireRewriteState(t, s, 123, 100, "applied")
@@ -138,7 +139,7 @@ func TestRewriteAppliesOneRevisionAndPreservesMCPIdentity(t *testing.T) {
 	if _, err = s.ReviewByToken(t.Context(), e.Token); !errors.Is(err, publication.Code("publication_not_found")) {
 		t.Fatal("stale approval token survived", err)
 	}
-	if retry, created, err := s.CreateReview(t.Context(), in, 123, strings.Repeat("c", 32)); err != nil || created || retry.Request != updated || retry.Revision != 2 {
+	if retry, created, err := s.CreateReview(t.Context(), in, 123, strings.Repeat("c", 32)); err != nil || created || !reflect.DeepEqual(retry.Request, updated) || retry.Revision != 2 {
 		t.Fatal("original MCP retry overwrote rewritten text", retry, created, err)
 	}
 	if _, err = s.ApplyRewrite(t.Context(), 123, e, 100, in, strings.Repeat("d", 32)); !errors.Is(err, publication.Code("review_changed")) {
@@ -212,7 +213,7 @@ func TestRewriteRejectsMismatchedSessionAndInvalidOutput(t *testing.T) {
 		t.Fatal("invalid model output applied")
 	}
 	requireRewriteState(t, s, 123, 100, "running")
-	if d, err := s.Review(t.Context(), in.PublicationID); err != nil || d.Request != in || d.Revision != 1 || d.State != "pending" {
+	if d, err := s.Review(t.Context(), in.PublicationID); err != nil || !reflect.DeepEqual(d.Request, in) || d.Revision != 1 || d.State != "pending" {
 		t.Fatal("rejected rewrite mutated draft", d, err)
 	}
 	if got, err := s.GetEdit(t.Context(), 123); err != nil || got != e {
@@ -287,7 +288,7 @@ func TestRewriteCannotApplyAfterDecisionOrSessionChange(t *testing.T) {
 				t.Fatal("late rewrite applied", err)
 			}
 			after, err := s.Review(t.Context(), in.PublicationID)
-			if err != nil || after != before {
+			if err != nil || !reflect.DeepEqual(after, before) {
 				t.Fatal("late rewrite changed revision or decision", before, after, err)
 			}
 			if created, err := s.BeginRewrite(t.Context(), 123, e, 101); created || !errors.Is(err, publication.Code("review_changed")) {

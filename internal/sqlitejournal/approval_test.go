@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -116,7 +117,7 @@ func TestReviewEditsPreserveOriginalMCPIdentityAndInvalidateToken(t *testing.T) 
 		t.Fatal("other editor changed draft", err)
 	}
 	d, err := s.ReplaceReview(t.Context(), 123, e, changed, newToken)
-	if err != nil || d.Request != changed || d.Revision != 2 || d.Token != newToken || d.State != "preparing" || d.MessageID != 0 {
+	if err != nil || !reflect.DeepEqual(d.Request, changed) || d.Revision != 2 || d.Token != newToken || d.State != "preparing" || d.MessageID != 0 {
 		t.Fatal(d, err)
 	}
 	if _, err = s.ReviewByToken(t.Context(), oldToken); !errors.Is(err, publication.Code("publication_not_found")) {
@@ -125,7 +126,7 @@ func TestReviewEditsPreserveOriginalMCPIdentityAndInvalidateToken(t *testing.T) 
 	if _, err = s.GetEdit(t.Context(), 123); !errors.Is(err, publication.Code("edit_not_started")) {
 		t.Fatal("consumed edit still exists", err)
 	}
-	if repeated, created, err := s.CreateReview(t.Context(), in, 123, strings.Repeat("c", 32)); err != nil || created || repeated.Request != changed || repeated.Token != newToken {
+	if repeated, created, err := s.CreateReview(t.Context(), in, 123, strings.Repeat("c", 32)); err != nil || created || !reflect.DeepEqual(repeated.Request, changed) || repeated.Token != newToken {
 		t.Fatal("original MCP retry lost editor content", repeated, created, err)
 	}
 	if _, _, err = s.CreateReview(t.Context(), changed, 123, strings.Repeat("c", 32)); !errors.Is(err, publication.Code("publication_conflict")) {

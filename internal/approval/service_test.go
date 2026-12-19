@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -283,7 +284,7 @@ func TestEditorChangesRequireNewApprovalAndPreserveExactContent(t *testing.T) {
 			foreign := editorMessage(text, edit.PromptID)
 			foreign.Message.From.ID++
 			handle(t, f.service, foreign)
-			if got := f.draft(t, in.PublicationID); got.Token != old.Token || got.Request != in {
+			if got := f.draft(t, in.PublicationID); got.Token != old.Token || !reflect.DeepEqual(got.Request, in) {
 				t.Fatal("unrelated reply altered draft")
 			}
 			reply := editorMessage(text, edit.PromptID)
@@ -299,7 +300,7 @@ func TestEditorChangesRequireNewApprovalAndPreserveExactContent(t *testing.T) {
 			}
 			expected := in
 			expected.Announcement = text
-			if updated.Request != expected {
+			if !reflect.DeepEqual(updated.Request, expected) {
 				t.Fatalf("edit changed unexpected fields: %+v", updated.Request)
 			}
 			if _, err = f.store.GetEdit(t.Context(), reviewEditor); !errors.Is(err, publication.Code("edit_not_started")) {
@@ -309,7 +310,7 @@ func TestEditorChangesRequireNewApprovalAndPreserveExactContent(t *testing.T) {
 			f.public.calls(t, 0)
 			before := f.bot.sent()
 			f.submit(t, in)
-			if got := f.draft(t, in.PublicationID); got.Request != expected || got.Token != updated.Token || f.bot.sent() != before {
+			if got := f.draft(t, in.PublicationID); !reflect.DeepEqual(got.Request, expected) || got.Token != updated.Token || f.bot.sent() != before {
 				t.Fatal("original MCP retry overwrote the editor revision or resent it")
 			}
 			handle(t, f.service, callback(updated, "approve"))
@@ -334,7 +335,7 @@ func TestRejectAndCancelCannotPublish(t *testing.T) {
 	}
 	handle(t, f.service, editorMessage("/cancel", 0))
 	handle(t, f.service, editorMessage("This stale reply must not edit", edit.PromptID))
-	if got := f.draft(t, in.PublicationID); got.Request != in || got.Revision != 1 {
+	if got := f.draft(t, in.PublicationID); !reflect.DeepEqual(got.Request, in) || got.Revision != 1 {
 		t.Fatal("cancelled edit was applied")
 	}
 	handle(t, f.service, callback(d, "reject"))
@@ -601,7 +602,7 @@ func TestInvalidEditKeepsSessionForCorrectedReply(t *testing.T) {
 	if current, err := f.store.GetEdit(t.Context(), reviewEditor); err != nil || current != edit {
 		t.Fatal("invalid text consumed the edit session", current, err)
 	}
-	if current := f.draft(t, in.PublicationID); current.Request != in || current.Token != d.Token {
+	if current := f.draft(t, in.PublicationID); !reflect.DeepEqual(current.Request, in) || current.Token != d.Token {
 		t.Fatal("invalid text altered the draft")
 	}
 	handle(t, f.service, editorMessage("Теперь корректный текст.", edit.PromptID))
@@ -620,7 +621,7 @@ func TestLegacyPublishedReceiptDoesNotSendAnotherReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	repeated, err := f.service.PublishArticle(t.Context(), in)
-	if err != nil || repeated != original {
+	if err != nil || !reflect.DeepEqual(repeated, original) {
 		t.Fatal("legacy receipt changed", repeated, err)
 	}
 	if f.bot.sent() != 0 {

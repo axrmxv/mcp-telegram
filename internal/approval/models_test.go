@@ -1,6 +1,7 @@
 package approval_test
 
 import (
+	"reflect"
 	"testing"
 
 	"mcp-telegram/internal/approval"
@@ -35,7 +36,7 @@ func TestModelSelectionPersistsAndUsesChosenRewriter(t *testing.T) {
 	}
 	f.public.calls(t, 0)
 	current := f.draft(t, draft.Request.PublicationID)
-	if current.Request.ArticleInput != second.result || current.State != "pending" {
+	if !reflect.DeepEqual(current.Request.ArticleInput, second.result) || current.State != "pending" {
 		t.Fatal("selected model result not returned for approval")
 	}
 }

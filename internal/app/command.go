@@ -7,7 +7,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strconv"
+	"strings"
 
+	"mcp-telegram/internal/operations"
 	"mcp-telegram/internal/publication"
 	"mcp-telegram/internal/sqlitejournal"
 )
@@ -16,16 +19,21 @@ const usage = "mcp-telegram [serve-local | healthcheck | reader-login | admin CO
 	"reader-login opens Telegram Web in a dedicated browser profile for QR sign-in.\n" +
 	"serve-local listens on 127.0.0.1:8085.\n" +
 	"Digest: status, show-part, mark-sent, mark-absent, resume. Flags follow ID.\n" +
-	"Post: status, confirm-announcement ID --message-id N --confirmed, confirm-absent ID --stage telegram --confirmed.\n" +
+	"Message operations: admin status ID --operation.\n" +
+	"Reconcile: admin confirm-operation ID --outcome applied|absent [--message-id N] [--result-id N] --confirmed.\n" +
+	"Post: status, confirm-announcement ID (--message-id N | --message-ids N,N,...) --confirmed, confirm-absent ID --stage telegram --confirmed.\n" +
 	"Legacy receipts only: confirm-article ID --article-path PATH --article-url URL --confirmed, confirm-absent ID --stage telegraph --confirmed."
 
 type command struct {
-	name      string
-	id        string
-	part      int
-	messageID int64
-	stage     publication.ArticleStage
-	outcome   publication.ArticleOutcome
+	resolution string
+	outputID   int64
+	operation  bool
+	name       string
+	id         string
+	part       int
+	messageID  int64
+	stage      publication.ArticleStage
+	outcome    publication.ArticleOutcome
 }
 
 // Parse the entire command before opening the journal. A typo or missing
@@ -51,7 +59,7 @@ func parseCommand(args []string) (command, error) {
 	}
 	cmd := command{name: args[1], id: args[2]}
 	switch cmd.name {
-	case "status", "show-part", "mark-sent", "mark-absent", "resume", "confirm-article", "confirm-announcement", "confirm-absent":
+	case "status", "show-part", "mark-sent", "mark-absent", "resume", "confirm-article", "confirm-announcement", "confirm-absent", "confirm-operation":
 	default:
 		return command{}, publication.Code("unknown_command")
 	}
@@ -60,12 +68,20 @@ func parseCommand(args []string) (command, error) {
 	}
 	flags := flag.NewFlagSet("admin", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	var stageName string
+	var stageName, albumIDs string
 	switch cmd.name {
+	case "status":
+		flags.BoolVar(&cmd.operation, "operation", false, "")
+	case "confirm-operation":
+		cmd.operation = true
+		flags.StringVar(&cmd.resolution, "outcome", "", "")
+		flags.Int64Var(&cmd.messageID, "message-id", 0, "")
+		flags.Int64Var(&cmd.outputID, "result-id", 0, "")
 	case "confirm-article":
 		flags.StringVar(&cmd.outcome.Path, "article-path", "", "")
 		flags.StringVar(&cmd.outcome.URL, "article-url", "", "")
 	case "confirm-announcement":
+		flags.StringVar(&albumIDs, "message-ids", "", "")
 		flags.Int64Var(&cmd.messageID, "message-id", 0, "")
 	case "confirm-absent":
 		flags.StringVar(&stageName, "stage", "", "")
@@ -86,8 +102,27 @@ func parseCommand(args []string) (command, error) {
 	if !readOnly && !confirmed {
 		return command{}, publication.Code("operator_confirmation_required")
 	}
+	if cmd.name == "confirm-operation" && (cmd.messageID < 0 || cmd.outputID < 0 || cmd.resolution != "applied" && cmd.resolution != "absent" || cmd.resolution == "applied" && cmd.messageID == 0 || cmd.resolution == "absent" && cmd.outputID != 0) {
+		return command{}, publication.Code("invalid_arguments")
+	}
 	if (cmd.name == "show-part" || cmd.name == "mark-sent" || cmd.name == "mark-absent") && cmd.part <= 0 {
 		return command{}, publication.Code("positive_part_required")
+	}
+	if albumIDs != "" {
+		ids := strings.Split(albumIDs, ",")
+		if len(ids) < 2 || len(ids) > 10 || cmd.messageID != 0 {
+			return command{}, publication.Code("invalid_album_receipt")
+		}
+		var prev int64
+		for _, s := range ids {
+			n, e := strconv.ParseInt(s, 10, 64)
+			if e != nil || n <= prev || strconv.FormatInt(n, 10) != s {
+				return command{}, publication.Code("invalid_album_receipt")
+			}
+			cmd.outcome.MessageIDs = append(cmd.outcome.MessageIDs, n)
+			prev = n
+		}
+		cmd.messageID = cmd.outcome.MessageIDs[0]
 	}
 	if (cmd.name == "mark-sent" || cmd.name == "confirm-announcement") && cmd.messageID <= 0 {
 		return command{}, publication.Code("positive_message_id_required")
@@ -117,6 +152,8 @@ func runAdmin(ctx context.Context, cmd command, out io.Writer, store *sqlitejour
 	var result any
 	var err error
 	switch cmd.name {
+	case "confirm-operation":
+		err = operations.Reconcile(ctx, store, cmd.id, cmd.messageID, cmd.outputID, cmd.resolution == "applied")
 	case "show-part":
 		text, err := store.PartText(ctx, cmd.id, cmd.part)
 		if err != nil {
@@ -136,7 +173,13 @@ func runAdmin(ctx context.Context, cmd command, out io.Writer, store *sqlitejour
 	if err != nil {
 		return err
 	}
-	if cmd.name != "resume" {
+	if cmd.operation {
+		rec, e := store.Operation(ctx, cmd.id, false)
+		if e != nil {
+			return e
+		}
+		result = rec.Status
+	} else if cmd.name != "resume" {
 		result, err = store.Status(ctx, cmd.id)
 		if errors.Is(err, publication.Code("publication_not_found")) {
 			result, err = articleStatus(ctx, cmd.id)

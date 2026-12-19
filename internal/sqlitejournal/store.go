@@ -24,13 +24,20 @@ import (
 var schema string
 
 type Store struct {
-	db   *sql.DB
-	lock *flock.Flock
+	publicationLimit int
+	channel          string
+	targets          *publication.Targets
+	db               *sql.DB
+	lock             *flock.Flock
 }
 
 var _ publication.Journal = (*Store)(nil)
 
 func Open(ctx context.Context, path, channel string) (*Store, error) {
+	return openStore(ctx, path, channel, nil, "")
+}
+
+func openStore(ctx context.Context, path, channel string, targets *publication.Targets, botID string) (*Store, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -52,8 +59,8 @@ func Open(ctx context.Context, path, channel string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db, lock: l}
-	if err := s.initialize(ctx, channel); err != nil {
+	s := &Store{db: db, lock: l, channel: channel, targets: targets}
+	if err := s.initializeBound(ctx, channel, botID); err != nil {
 		_ = s.Close()
 		return nil, err
 	}
@@ -61,6 +68,10 @@ func Open(ctx context.Context, path, channel string) (*Store, error) {
 }
 
 func (s *Store) initialize(ctx context.Context, channel string) error {
+	return s.initializeBound(ctx, channel, "")
+}
+
+func (s *Store) initializeBound(ctx context.Context, channel, botID string) error {
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return err
 	}
@@ -71,8 +82,8 @@ func (s *Store) initialize(ctx context.Context, channel string) error {
 	if err := s.db.QueryRowContext(ctx, "SELECT value FROM metadata WHERE key='channel'").Scan(&current); err != nil {
 		return err
 	}
-	if current != channel {
-		return publication.Code("database_channel_mismatch")
+	if err := s.validateBinding(ctx, current, botID); err != nil {
+		return err
 	}
 	if err := s.migrateReviewEdits(ctx); err != nil {
 		return err
@@ -80,7 +91,7 @@ func (s *Store) initialize(ctx context.Context, channel string) error {
 	if err := s.migrateReviewPages(ctx); err != nil {
 		return err
 	}
-	return nil
+	return s.migrateRoutes(ctx, current, botID)
 }
 
 // SQLite cannot change a CHECK constraint in place. Replace the old table in
@@ -148,13 +159,14 @@ func (s *Store) transaction(ctx context.Context, fn func(*sql.Tx) error) error {
 func (s *Store) Create(ctx context.Context, d publication.Digest, parts []string, hourlyLimit int) (bool, error) {
 	created := false
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
-		var text, date string
-		err := tx.QueryRowContext(ctx, "SELECT text,date FROM publications WHERE id=?", d.PublicationID).Scan(&text, &date)
+		var text, date, target, chat string
+		var thread int64
+		err := tx.QueryRowContext(ctx, "SELECT text,date,target_chat_id,channel,message_thread_id FROM publications WHERE id=?", d.PublicationID).Scan(&text, &date, &target, &chat, &thread)
 		if err == nil {
-			if text != d.Text || date != d.PublicationDate {
+			if text != d.Text || date != d.PublicationDate || d.TargetChatID != target || d.MessageThreadID != thread {
 				return publication.Code("publication_conflict")
 			}
-			return nil
+			return s.check(chat, thread)
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -166,10 +178,14 @@ func (s *Store) Create(ctx context.Context, d publication.Digest, parts []string
 		if articleExists {
 			return publication.Code("publication_conflict")
 		}
+		route, err := s.resolve(d.TargetChatID, d.MessageThreadID)
+		if err != nil {
+			return err
+		}
 		if err := checkPublicationLimit(ctx, tx, hourlyLimit); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO publications VALUES (?,?,?,?,1,?)", d.PublicationID, d.PublicationDate, d.Text, fmt.Sprintf("%x", sha256.Sum256([]byte(d.Text))), now()); err != nil {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO publications(id,date,text,sha,active,created,channel,target_chat_id,message_thread_id) VALUES (?,?,?,?,1,?,?,?,?)", d.PublicationID, d.PublicationDate, d.Text, fmt.Sprintf("%x", sha256.Sum256([]byte(d.Text))), now(), route.ChatID, d.TargetChatID, route.MessageThreadID); err != nil {
 			return err
 		}
 		for i, text := range parts {
@@ -187,8 +203,9 @@ func checkPublicationLimit(ctx context.Context, tx *sql.Tx, hourlyLimit int) err
 	cutoff := now() - 3600
 	var count int
 	const query = `SELECT (SELECT count(*) FROM publications WHERE created>?) +
-	                      (SELECT count(*) FROM articles WHERE created>?)`
-	if err := tx.QueryRowContext(ctx, query, cutoff, cutoff).Scan(&count); err != nil {
+	                      (SELECT count(*) FROM articles WHERE created>?) +
+                          (SELECT count(*) FROM transfer_claims WHERE created>?)`
+	if err := tx.QueryRowContext(ctx, query, cutoff, cutoff, cutoff).Scan(&count); err != nil {
 		return err
 	}
 	if count >= hourlyLimit {
@@ -201,7 +218,7 @@ func (s *Store) Status(ctx context.Context, pid string) (publication.Snapshot, e
 	p := publication.Snapshot{PublicationID: pid, Parts: []publication.Part{}}
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
 		var active bool
-		err := tx.QueryRowContext(ctx, "SELECT date,sha,active FROM publications WHERE id=?", pid).Scan(&p.PublicationDate, &p.ContentSHA256, &active)
+		err := tx.QueryRowContext(ctx, "SELECT date,sha,active,channel,message_thread_id FROM publications WHERE id=?", pid).Scan(&p.PublicationDate, &p.ContentSHA256, &active, &p.ChatID, &p.MessageThreadID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return publication.Code("publication_not_found")
 		}

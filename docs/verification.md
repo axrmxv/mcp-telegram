@@ -6,6 +6,11 @@
 
 ## Автоматические проверки
 
+Тесты на временных базах проверяют [миграции и повторную доставку](routing.md),
+частичные ответы альбомов, согласование изменений и отзыв доступа. Для
+[эксперимента с MTProto](../web-reader/experiment/README.md) используется
+отдельный модуль Go. Синтетические измерения не подтверждают работу в реальной сети.
+
 Из корня проекта с установленным Go и C toolchain для race detector:
 
 ```sh
@@ -13,10 +18,22 @@ gofmt -l cmd internal
 go mod verify
 go vet ./...
 go test -race -count=1 -timeout=2m ./...
+go build -o bin/mcp-telegram ./cmd/mcp-telegram
+git diff --check
 ```
 
-Вывод `gofmt -l` должен быть пустым. На Windows те же проверки можно выполнить
-через Docker, без локальной установки Go:
+Для [Reader](reader.md) установите зависимости и запустите локальные
+тесты браузера. Отдельная проверка внешнего планировщика использует
+подмену отправки и временный каталог.
+
+```sh
+npm ci --prefix web-reader --ignore-scripts
+npm test --prefix web-reader
+node --test scripts/scheduled-post.test.mjs
+```
+
+Вывод `gofmt -l` должен быть пустым. На Windows скрипт для Docker проверяет
+форматирование, модули, `vet` и `-race`. Сборку и проверки Node.js выполните отдельно.
 
 ```powershell
 ./scripts/check.ps1
@@ -109,7 +126,14 @@ Anthropic, OpenRouter, Gemini и локальные модели в этих ж�
 
 ## Проверка Telegram Web
 
-Для проверки Telegram Web установите Node.js 20+ и Microsoft Edge.
+Для автономной проверки браузера в Docker выполните из корня проекта в PowerShell
+
+```powershell
+docker build --target reader-test -t mcp-telegram:reader-test .
+docker run --rm --init --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=256m --shm-size=512m --pids-limit=512 --memory=1536m --cap-drop=ALL --security-opt=no-new-privileges:true --security-opt "seccomp=$PWD/web-reader/chromium-seccomp.json" mcp-telegram:reader-test
+```
+
+Для проверки на Windows без контейнера установите Node.js 20+ и Microsoft Edge.
 Из корня репозитория запустите `npm ci --prefix web-reader --ignore-scripts`
 и `npm test --prefix web-reader`. Для Chrome задайте `TELEGRAM_WEB_BROWSER=chrome`.
 Тесты подменяют страницу Telegram локальной фикстурой в чистом браузере.
@@ -154,8 +178,8 @@ Anthropic, OpenRouter, Gemini и локальные модели в этих ж�
 - Потеря ответа после внешней записи требует сверки оператором.
   `unknown` и `needs_review` нельзя обходить новым ID.
 - Удаление или откат БД может привести к повторной публикации.
-- Поддерживаются один процесс, один канал и локальный том SQLite;
-  несколько реплик и NFS/SMB не поддерживаются.
+- Один процесс обслуживает несколько [адресатов](routing.md) одного бота и
+  локальный том SQLite. Несколько реплик и NFS/SMB не поддерживаются.
 - `/healthz` подтверждает доступность процесса и БД, но не Telegram,
   провайдера модели или OAuth-провайдера.
 - Модель может ошибиться в фактах или не выполнить пожелание редактора.

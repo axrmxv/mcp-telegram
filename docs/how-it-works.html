@@ -225,7 +225,7 @@ const mcp='internal/mcpserver/server.go', approval='internal/approval/service.go
   reader='internal/webreader/reader.go', web='web-reader/reader.mjs', recovery='internal/sqlitejournal/recovery.go';
 const overview={
   id:'overview',tab:'Архитектура',icon:'map',title:'Компоненты системы',start:'server',
-  note:'Один сервер обслуживает один канал и один журнал.',manual:['architecture','Архитектура проекта'],
+  note:'Один сервер обслуживает разрешённые чаты одного бота и один журнал.',manual:['architecture','Архитектура проекта'],
   nodes:[
     node('client',1,2,'terminal','slate','MCP-клиент','Codex, ChatGPT','Streamable HTTP','Клиент передаёт полный текст поста и необязательную картинку. Он может запросить предпросмотр или узнать состояние выпуска по его ID.',mcp),
     node('server',2,2,'server','blue','MCP-сервер','Go · /mcp','internal/mcpserver','Сервер проверяет доступ по Bearer или OAuth, учитывает квоту и вызывает нужный инструмент. Настройки сервера определяют канал, редактора и режим публикации.',mcp),

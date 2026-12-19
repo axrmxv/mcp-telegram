@@ -3,6 +3,7 @@ package approval_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -48,7 +49,7 @@ func (r *fakeRewriter) assertCall(t *testing.T, index int, in publication.Articl
 	t.Helper()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if index >= len(r.calls) || r.calls[index].input != in || r.calls[index].instruction != instruction {
+	if index >= len(r.calls) || !reflect.DeepEqual(r.calls[index].input, in) || r.calls[index].instruction != instruction {
 		t.Fatalf("model call %d does not contain the current draft and exact instruction: %+v", index, r.calls)
 	}
 }
@@ -89,7 +90,7 @@ func startRewrite(t *testing.T, f *reviewFixture, d approval.Draft) approval.Edi
 
 func assertSameDraft(t *testing.T, got, want approval.Draft) {
 	t.Helper()
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("draft changed unexpectedly:\n got %+v\nwant %+v", got, want)
 	}
 }
@@ -127,7 +128,7 @@ func TestRewriteUsesCurrentDraftAndRequiresLatestApproval(t *testing.T) {
 
 	r.assertCall(t, 0, before.Request.ArticleInput, instruction)
 	current := f.draft(t, original.PublicationID)
-	if current.Request.ArticleInput != r.result || current.Request.PublicationID != original.PublicationID || current.Original != first.Original || current.State != "pending" || current.Revision != before.Revision+1 || current.Token == before.Token || current.MessageID == before.MessageID {
+	if !reflect.DeepEqual(current.Request.ArticleInput, r.result) || current.Request.PublicationID != original.PublicationID || current.Original != first.Original || current.State != "pending" || current.Revision != before.Revision+1 || current.Token == before.Token || current.MessageID == before.MessageID {
 		t.Fatalf("rewritten draft = %+v", current)
 	}
 	if _, err = f.store.GetEdit(t.Context(), reviewEditor); !errors.Is(err, publication.Code("edit_not_started")) {
@@ -173,7 +174,7 @@ func TestSinglePendingDraftAcceptsPlainInstruction(t *testing.T) {
 	handle(t, f.service, u)
 	r.assertCall(t, 0, d.Request.ArticleInput, instruction)
 	got := f.draft(t, d.Request.PublicationID)
-	if got.Request.ArticleInput != r.result || got.State != "pending" || got.Revision != d.Revision+1 || got.Token == d.Token {
+	if !reflect.DeepEqual(got.Request.ArticleInput, r.result) || got.State != "pending" || got.Revision != d.Revision+1 || got.Token == d.Token {
 		t.Fatalf("automatic instruction draft = %+v", got)
 	}
 	handle(t, f.service, u)
@@ -363,7 +364,7 @@ func TestRewriteFailureKeepsDraftAndRequiresNewMessageToRetry(t *testing.T) {
 				t.Fatalf("new explicit message did not retry: %d calls", r.count())
 			}
 			got := f.draft(t, d.Request.PublicationID)
-			if got.Request.ArticleInput != r.result || got.Revision != d.Revision+1 {
+			if !reflect.DeepEqual(got.Request.ArticleInput, r.result) || got.Revision != d.Revision+1 {
 				t.Fatalf("new instruction did not update the draft: %+v", got)
 			}
 			f.public.calls(t, 0)
@@ -386,7 +387,7 @@ func TestLiteralReplacementRemainsExactWithRewriterEnabled(t *testing.T) {
 	handle(t, f.service, instructionMessage(780, text, edit.PromptID))
 	want := d.Request.ArticleInput
 	want.Announcement = text
-	if got := f.draft(t, d.Request.PublicationID); got.Request.ArticleInput != want {
+	if got := f.draft(t, d.Request.PublicationID); !reflect.DeepEqual(got.Request.ArticleInput, want) {
 		t.Fatalf("literal replacement was altered: %+v", got.Request.ArticleInput)
 	}
 	if r.count() != 0 {
@@ -413,7 +414,7 @@ func TestRewrittenPreviewFailureDoesNotRegenerateOrPublish(t *testing.T) {
 	u := instructionMessage(790, "Сократи пост", edit.PromptID)
 	handle(t, f.service, u)
 	got := f.draft(t, d.Request.PublicationID)
-	if got.Request.ArticleInput != r.result || got.Revision != d.Revision+1 || got.Token == d.Token || got.State != "delivery_unknown" {
+	if !reflect.DeepEqual(got.Request.ArticleInput, r.result) || got.Revision != d.Revision+1 || got.Token == d.Token || got.State != "delivery_unknown" {
 		t.Fatalf("uncertain revised preview = %+v", got)
 	}
 	handle(t, f.service, u)
@@ -431,7 +432,7 @@ func TestRewrittenPreviewFailureDoesNotRegenerateOrPublish(t *testing.T) {
 	f.public.calls(t, 0)
 	handle(t, f.service, callback(got, "show"))
 	latest := f.draft(t, original.PublicationID)
-	if latest.State != "pending" || latest.Token != got.Token || latest.Request != got.Request || latest.MessageID <= 0 {
+	if latest.State != "pending" || latest.Token != got.Token || !reflect.DeepEqual(latest.Request, got.Request) || latest.MessageID <= 0 {
 		t.Fatalf("explicit preview reopening = %+v", latest)
 	}
 	f.public.calls(t, 0)
@@ -508,7 +509,7 @@ func TestConcurrentDuplicateInstructionGeneratesOnce(t *testing.T) {
 		t.Fatalf("concurrent duplicate caused %d model calls", r.count())
 	}
 	got := f.draft(t, d.Request.PublicationID)
-	if got.Request.ArticleInput != r.result || got.Revision != d.Revision+1 {
+	if !reflect.DeepEqual(got.Request.ArticleInput, r.result) || got.Revision != d.Revision+1 {
 		t.Fatalf("concurrent instruction draft = %+v", got)
 	}
 	f.public.calls(t, 0)
@@ -539,7 +540,7 @@ func TestInterruptedRewriteIsNotRegeneratedAfterRestart(t *testing.T) {
 		t.Fatalf("new explicit instruction after recovery = %d model calls", r.count())
 	}
 	got := f.draft(t, d.Request.PublicationID)
-	if got.Request.ArticleInput != r.result || got.Revision != d.Revision+1 {
+	if !reflect.DeepEqual(got.Request.ArticleInput, r.result) || got.Revision != d.Revision+1 {
 		t.Fatalf("recovered draft = %+v", got)
 	}
 	f.public.calls(t, 0)

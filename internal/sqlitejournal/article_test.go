@@ -3,6 +3,7 @@ package sqlitejournal
 import (
 	"database/sql"
 	"errors"
+	"reflect"
 	"testing"
 
 	"mcp-telegram/internal/publication"
@@ -48,7 +49,7 @@ func TestArticleIdentityAndSharedQuota(t *testing.T) {
 		t.Fatal(initial)
 	}
 	replay, err := s.ReserveArticle(ctx, id, articleTestChannel, articleTestHash, 1, 1)
-	if err != nil || initial != replay {
+	if err != nil || !reflect.DeepEqual(initial, replay) {
 		t.Fatal(replay, err)
 	}
 	for _, tc := range []struct {
@@ -73,7 +74,7 @@ func TestArticleAndDigestContendForSameID(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	other := &Store{db: db}
+	other := &Store{db: db, channel: s.channel}
 	d := digest()
 	ctx := t.Context()
 	results := make(chan error, 2)

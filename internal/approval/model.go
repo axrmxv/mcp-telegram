@@ -7,15 +7,17 @@ import (
 )
 
 type Draft struct {
-	Request     publication.ArticleRequest
-	Original    string
-	Editor      int64
-	Token       string
-	State       string
-	Revision    int
-	MessageID   int64
-	Finished    bool
-	ImageFileID string
+	ChatID          string
+	MessageThreadID int64
+	Request         publication.ArticleRequest
+	Original        string
+	Editor          int64
+	Token           string
+	State           string
+	Revision        int
+	MessageID       int64
+	Finished        bool
+	ImageFileID     string
 }
 
 type Edit struct {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"mcp-telegram/internal/publication"
@@ -51,7 +52,7 @@ func TestUnknownArticleOutcomeRemainsBlockedAfterRestart(t *testing.T) {
 	}
 	publisher = publication.NewArticlePublisher(reopened, adapters, channelID, 10)
 	repeat, err := publisher.PublishArticle(t.Context(), in)
-	if err != nil || repeat != status {
+	if err != nil || !reflect.DeepEqual(repeat, status) {
 		t.Fatalf("post-restart = %+v, err = %v", repeat, err)
 	}
 	adapters.assertCalls(t, 1)

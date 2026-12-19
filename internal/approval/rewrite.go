@@ -49,7 +49,7 @@ func (s *Service) rewrite(ctx context.Context, m *Message, edit Edit) error {
 	if err != nil {
 		return err
 	}
-	if d.Editor != s.editor || d.Token != edit.Token || d.State != "pending" {
+	if d.Editor != s.editor || d.Token != edit.Token || d.State != "pending" || !d.Request.EditableText() {
 		return s.rewriteChanged(ctx)
 	}
 	started, err := s.journal.BeginRewrite(ctx, s.editor, edit, m.ID)
@@ -79,16 +79,18 @@ func (s *Service) rewrite(ctx context.Context, m *Message, edit Edit) error {
 	if err != nil {
 		return s.rewriteFailed(ctx, m.ID, publication.SafeError(err))
 	}
-	// Text models cannot add, replace or remove the reviewed picture.
-	result.ImageURL = d.Request.ImageURL
-	result.ImageBase64 = d.Request.ImageBase64
-	result.ImageFileID = d.Request.ImageFileID
+	// Retain the route and every non-text field. Explicit entity offsets belong to the old revision.
+	if result.Announcement == d.Request.Announcement {
+		return s.rewriteFailed(ctx, m.ID, "ai_no_changes")
+	}
+	updatedText := result.Announcement
+	result = d.Request.ArticleInput
+	result.Announcement = updatedText
+	result.Entities = nil
 	if _, err = publication.PreviewArticle(result); err != nil {
 		return s.rewriteFailed(ctx, m.ID, "ai_invalid_output")
 	}
-	if result == d.Request.ArticleInput {
-		return s.rewriteFailed(ctx, m.ID, "ai_no_changes")
-	}
+
 	input := d.Request
 	input.ArticleInput = result
 	updated, err := s.journal.ApplyRewrite(ctx, s.editor, edit, m.ID, input, newToken())

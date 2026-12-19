@@ -90,7 +90,7 @@ func TestRewriteRequestAndCompleteResult(t *testing.T) {
 			Instruction string                   `json:"editor_instruction"`
 			Draft       publication.ArticleInput `json:"untrusted_draft"`
 		}
-		if json.Unmarshal([]byte(messages[1].Content), &user) != nil || user.Instruction != instruction || user.Draft != input {
+		if json.Unmarshal([]byte(messages[1].Content), &user) != nil || user.Instruction != instruction || !reflect.DeepEqual(user.Draft, input) {
 			t.Fatal("draft or instruction was modified before sending")
 		}
 		var text struct {
@@ -120,7 +120,7 @@ func TestRewriteRequestAndCompleteResult(t *testing.T) {
 		t.Fatal("caller client mutated or edit timeout missing")
 	}
 	got, err := client.Rewrite(t.Context(), input, instruction)
-	if err != nil || got != want || calls != 1 {
+	if err != nil || !reflect.DeepEqual(got, want) || calls != 1 {
 		t.Fatalf("rewrite failed: calls=%d err=%v", calls, err)
 	}
 }
@@ -176,7 +176,7 @@ func TestRewriteRejectsInvalidResponses(t *testing.T) {
 			client := New(&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { calls++; return rawResponse(200, tc.body), nil })}, testKey, "gpt-5-mini")
 			got, err := client.Rewrite(t.Context(), inputDraft(), "Правка")
 			assertCode(t, err, tc.code)
-			if got != (publication.ArticleInput{}) || calls != 1 {
+			if !reflect.DeepEqual(got, (publication.ArticleInput{})) || calls != 1 {
 				t.Fatal("failure returned partial text or retried")
 			}
 		})

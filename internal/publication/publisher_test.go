@@ -46,7 +46,7 @@ func TestRetryRequiresSafeBoundedDelay(t *testing.T) {
 			defer p.Close()
 			var delays []time.Duration
 			p.wait = func(_ context.Context, delay time.Duration) error { delays = append(delays, delay); return nil }
-			if err := p.sendPart("test", PendingPart{Number: 1, Text: "text"}); err == nil {
+			if err := p.sendPart(t.Context(), "test", PendingPart{Number: 1, Text: "text"}); err == nil {
 				t.Fatal("failure lost")
 			}
 			if sender.calls != tc.wantCalls || len(journal.states) != 2*tc.wantCalls || len(delays) != tc.wantCalls-1 {

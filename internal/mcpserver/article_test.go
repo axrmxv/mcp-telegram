@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -119,7 +120,7 @@ func TestArticleDeliveryOverMCP(t *testing.T) {
 	h, stop = start()
 	statusArgs := map[string]string{"publication_id": request.PublicationID}
 	for _, result := range []*httptest.ResponseRecorder{call("get_publication_status", statusArgs), call("publish_publication", request)} {
-		if got := parseStatus(result); got != receipt {
+		if got := parseStatus(result); !reflect.DeepEqual(got, receipt) {
 			t.Fatalf("restarted receipt = %+v, want %+v", got, receipt)
 		}
 	}

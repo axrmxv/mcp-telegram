@@ -8,6 +8,7 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ import (
 
 // AuthConfig contains only public OAuth resource-server settings.
 type AuthConfig struct {
+	Subjects    []string
 	Issuer      string
 	JWKSURL     string
 	ResourceURL string
@@ -163,7 +165,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string, _ *http.Request) (*au
 		}
 		return v.key(ctx, kid)
 	}, jwt.WithValidMethods([]string{"RS256"}), jwt.WithIssuer(v.config.Issuer), jwt.WithAudience(v.config.ResourceURL), jwt.WithExpirationRequired(), jwt.WithIssuedAt())
-	if err != nil || !token.Valid || claims.IssuedAt == nil || claims.Subject != v.config.Subject {
+	if err != nil || !token.Valid || claims.IssuedAt == nil || claims.Subject == "" || (claims.Subject != v.config.Subject && !slices.Contains(v.config.Subjects, claims.Subject)) {
 		return nil, auth.ErrInvalidToken
 	}
 	return &auth.TokenInfo{Scopes: strings.Fields(claims.Scope), Expiration: claims.ExpiresAt.Time, UserID: claims.Subject}, nil

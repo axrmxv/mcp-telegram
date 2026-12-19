@@ -29,7 +29,7 @@ func TestReaderRequiresExplicitSources(t *testing.T) {
 func TestReaderBrowser(t *testing.T) {
 	env := validEnvironment()
 	env["TELEGRAM_READER_SOURCES"] = "channel:44,chat:23"
-	for _, browser := range []string{"chrome", "msedge"} {
+	for _, browser := range []string{"chrome", "msedge", "chromium"} {
 		env["TELEGRAM_WEB_BROWSER"] = browser
 		cfg, err := parseEnvironment(env)
 		if err != nil || cfg.Reader.Browser != browser || !cfg.Reader.Sources.Allows("chat:23") {

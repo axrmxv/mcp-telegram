@@ -22,6 +22,9 @@ var (
 
 // Digest contains the exact caller-supplied payload. No normalization is applied.
 type Digest struct {
+	TargetChatID    string `json:"target_chat_id,omitempty" jsonschema:"Canonical id from list_telegram_targets. Omit only for the configured default."`
+	MessageThreadID int64  `json:"message_thread_id,omitempty" jsonschema:"Optional allowed topic in the selected supergroup."`
+
 	PublicationID   string `json:"publication_id"`
 	PublicationDate string `json:"publication_date"`
 	Text            string `json:"text"`
@@ -92,6 +95,8 @@ type Part struct {
 
 // Snapshot is the public, secret-free view of a publication.
 type Snapshot struct {
+	ChatID              string `json:"chat_id,omitempty"`
+	MessageThreadID     int64  `json:"message_thread_id,omitempty"`
 	PublicationID       string `json:"publication_id"`
 	PublicationDate     string `json:"publication_date"`
 	Status              State  `json:"status"`

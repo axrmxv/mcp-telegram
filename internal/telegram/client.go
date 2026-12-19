@@ -14,12 +14,13 @@ import (
 )
 
 type Client struct {
+	options        Options
 	client         *http.Client
 	token, channel string
 }
 
-func New(client *http.Client, token, channel string) *Client {
-	return &Client{client: botHTTPClient(client), token: token, channel: channel}
+func New(client *http.Client, token, channel string, settings ...Options) *Client {
+	return &Client{options: botOptions(settings), client: botHTTPClient(client), token: token, channel: channel}
 }
 
 func botHTTPClient(client *http.Client) *http.Client {
@@ -35,7 +36,11 @@ func (t *Client) Send(ctx context.Context, text string) (int64, error) {
 
 func (t *Client) SendAnnouncement(ctx context.Context, text, image string) (int64, error) {
 	method, payload := announcementPayload(text, image)
-	payload["chat_id"] = t.channel
+	route := t.route(ctx)
+	payload["chat_id"] = route.ChatID
+	if route.MessageThreadID != 0 {
+		payload["message_thread_id"] = route.MessageThreadID
+	}
 	return t.send(ctx, method, payload)
 }
 
@@ -48,14 +53,15 @@ func announcementPayload(text, image string) (string, map[string]any) {
 }
 
 func (t *Client) send(ctx context.Context, method string, data any) (int64, error) {
-	if t.token == "" || t.channel == "" {
+	route := t.route(ctx)
+	if t.token == "" || route.ChatID == "" {
 		return 0, &publication.SendFailure{Outcome: publication.PartFailed, Code: "invalid_telegram_configuration"}
 	}
 	payload, contentType, err := encodePayload(data)
 	if err != nil {
 		return 0, &publication.SendFailure{Outcome: publication.PartFailed, Code: "invalid_telegram_payload"}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.telegram.org/bot"+t.token+"/"+method, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.options.apiURL()+"/bot"+t.token+"/"+method, bytes.NewReader(payload))
 	if err != nil {
 		return 0, &publication.SendFailure{Outcome: publication.PartFailed, Code: "invalid_telegram_configuration"}
 	}
@@ -78,5 +84,5 @@ func (t *Client) send(ctx context.Context, method string, data any) (int64, erro
 	if err != nil || len(body) > 1024*1024 {
 		return 0, unknownResponse()
 	}
-	return decodeResponse(resp.StatusCode, body, t.channel)
+	return decodeRouteResponse(resp.StatusCode, body, route)
 }

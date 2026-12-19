@@ -80,6 +80,10 @@ func strictBody(next http.Handler) http.Handler {
 }
 
 func requestLimits(c Config, next http.Handler) http.Handler {
+	limit := int64(c.BodyBytes)
+	if limit <= 0 {
+		limit = MaxBodyBytes
+	}
 	u, err := url.Parse(c.BaseURL)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err != nil || u.Host == "" {
@@ -98,11 +102,11 @@ func requestLimits(c Config, next http.Handler) http.Handler {
 			http.Error(w, "invalid_origin", 403)
 			return
 		}
-		if r.ContentLength > MaxBodyBytes {
+		if r.ContentLength > limit {
 			http.Error(w, "request_too_large", 413)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, MaxBodyBytes)
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		next.ServeHTTP(w, r)
 	})
 }

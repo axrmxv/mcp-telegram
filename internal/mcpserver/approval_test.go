@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -71,13 +72,13 @@ func TestApprovalMCPContract(t *testing.T) {
 	for _, tool := range listing.Result.Tools {
 		if tool.Name == "submit_publication_for_review" || tool.Name == "publish_publication" || tool.Name == "preview_publication" {
 			props := tool.InputSchema.Properties
-			if props["title"] != nil || props["article_text"] != nil || props["announcement"] == nil {
+			if props["title"] != nil || props["article_text"] != nil || props["announcement"] == nil || props["media"] == nil || props["entities"] == nil || props["target_chat_id"] == nil || props["message_thread_id"] == nil {
 				t.Fatal("unexpected post schema", tool.Name, props)
 			}
 		}
 		if tool.Name == "submit_publication_for_review" {
 			found = true
-			if tool.Annotations.ReadOnlyHint || tool.Annotations.OpenWorldHint == nil || !*tool.Annotations.OpenWorldHint || len(tool.InputSchema.Properties) != 5 || tool.InputSchema.Properties["publication_id"] == nil {
+			if tool.Annotations.ReadOnlyHint || tool.Annotations.OpenWorldHint == nil || !*tool.Annotations.OpenWorldHint || tool.InputSchema.Properties["target_chat_id"] == nil || tool.InputSchema.Properties["message_thread_id"] == nil || tool.InputSchema.Properties["media"] == nil || tool.InputSchema.Properties["publication_id"] == nil {
 				t.Fatal("review is an authenticated external write with the post schema", w.Body.String())
 			}
 			if tool.InputSchema.Properties["image_url"] == nil || tool.InputSchema.Properties["image_base64"] == nil || tool.InputSchema.Properties["image_file_id"] == nil || len(tool.InputSchema.Required) != 2 {
@@ -112,7 +113,7 @@ func TestApprovalMCPContract(t *testing.T) {
 			t.Fatal("article command did not return approval status", name, w.Code, w.Body.String())
 		}
 	}
-	if len(articles.inputs) != 2 || articles.inputs[0] != input || articles.inputs[1] != input {
+	if len(articles.inputs) != 2 || !reflect.DeepEqual(articles.inputs[0], input) || !reflect.DeepEqual(articles.inputs[1], input) {
 		t.Fatal("article input changed before review", articles.inputs)
 	}
 	w = rpc(t, h, c.BearerToken, "tools/call", map[string]any{"name": "get_publication_status", "arguments": map[string]string{"publication_id": input.PublicationID}})

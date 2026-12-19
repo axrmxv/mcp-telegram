@@ -3,6 +3,7 @@ package publication_test
 import (
 	"context"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -79,11 +80,11 @@ func TestArticlePublishedReceiptAndRawIdentity(t *testing.T) {
 		t.Fatalf("sent payload differs from preview: %v", err)
 	}
 	receipt, err := publisher.PublishArticle(t.Context(), request)
-	if err != nil || receipt != first {
+	if err != nil || !reflect.DeepEqual(receipt, first) {
 		t.Fatalf("repeat = %+v, err = %v", receipt, err)
 	}
 	status, err := publisher.ArticleStatus(t.Context(), request.PublicationID)
-	if err != nil || status != first {
+	if err != nil || !reflect.DeepEqual(status, first) {
 		t.Fatalf("status = %+v, err = %v", status, err)
 	}
 	// The renderer normalizes CRLF, but the caller supplied a different payload.

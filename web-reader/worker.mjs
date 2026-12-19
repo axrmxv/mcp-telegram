@@ -13,12 +13,13 @@ function closeBrowser() {
 }
 
 async function start() {
-  if (!['chrome', 'msedge'].includes(channel) || !profile) throw 'telegram_web_setup_required';
+  if (!['chrome', 'msedge', 'chromium'].includes(channel) || !profile) throw 'telegram_web_setup_required';
   try {
     const { chromium } = await import('playwright-core');
     if (closing) return;
     browser = await chromium.launchPersistentContext(profile, {
-      channel, headless: !login, chromiumSandbox: true,
+      ...(channel === 'chromium' ? { executablePath: '/usr/bin/chromium' } : { channel }),
+      headless: !login, chromiumSandbox: true,
       acceptDownloads: false, viewport: { width: 1200, height: 800 }
     });
   } catch {

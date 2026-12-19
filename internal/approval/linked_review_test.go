@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -107,7 +108,7 @@ func TestEditorCanReplaceAndRemoveImage(t *testing.T) {
 		attachment := editorMessage("", edit.PromptID)
 		attachment.Message.Document = &approval.Document{FileID: "attached-photo", Name: "photo.jpg"}
 		handle(t, f.service, attachment)
-		if unchanged := f.draft(t, in.PublicationID); unchanged.Request != old.Request || unchanged.Token != old.Token {
+		if unchanged := f.draft(t, in.PublicationID); !reflect.DeepEqual(unchanged.Request, old.Request) || unchanged.Token != old.Token {
 			t.Fatal("an attachment silently changed the image")
 		}
 		handle(t, f.service, editorMessage(image, edit.PromptID))
@@ -171,7 +172,7 @@ func TestPhotoReplySurvivesRestartTextEditsAndApproval(t *testing.T) {
 				t.Fatal("text edit lost attached Telegram photo")
 			}
 			f.submit(t, in) // Original retry cannot overwrite the editor's photo.
-			if f.draft(t, in.PublicationID).Request != d.Request {
+			if !reflect.DeepEqual(f.draft(t, in.PublicationID).Request, d.Request) {
 				t.Fatal("retry overwrote editor's photo")
 			}
 			handle(t, f.service, callback(d, "approve"))
@@ -212,7 +213,7 @@ func TestPhotoReplyMustMatchEditorPromptAndCaptionLimit(t *testing.T) {
 				u.Message.Photo[0].FileID = ""
 			}
 			handle(t, f.service, u)
-			if got := f.draft(t, in.PublicationID); got != d {
+			if got := f.draft(t, in.PublicationID); !reflect.DeepEqual(got, d) {
 				t.Fatal("invalid photo reply changed the draft", got)
 			}
 			if got, err := f.store.GetEdit(t.Context(), reviewEditor); err != nil || got != edit {

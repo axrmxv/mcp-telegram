@@ -10,6 +10,7 @@ restore_project="$source_project-restore"
 export MCP_ENV_FILE="$scratch/check.env"
 # Let Docker choose a free loopback port. Health checks run inside the container.
 export APP_PORT=0
+unset TELEGRAM_DATA_VOLUME
 cat > "$MCP_ENV_FILE" <<'ENV'
 AUTH_MODE=bearer
 PUBLIC_BASE_URL=http://127.0.0.1:8085
@@ -50,7 +51,7 @@ compose "$source_project" restart bridge
 compose "$source_project" up -d --wait --wait-timeout 90 bridge
 compose "$source_project" stop bridge
 compose "$source_project" run --rm --no-deps -T bridge admin status legacy:sent > "$scratch/before.json"
-docker run --rm --network none --volumes-from "$source_id:ro" golang:1.26.8 tar -cf - -C /data . > "$scratch/backup.tar"
+docker run --rm --network none --volumes-from "$source_id:ro" golang:1.26.8 tar --exclude=./reader -cf - -C /data . > "$scratch/backup.tar"
 
 docker tag "$source_project-bridge" "$restore_project-bridge"
 compose "$restore_project" create --no-build bridge

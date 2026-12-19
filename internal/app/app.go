@@ -16,10 +16,13 @@ import (
 	"mcp-telegram/internal/approval"
 	"mcp-telegram/internal/config"
 	"mcp-telegram/internal/mcpserver"
+	"mcp-telegram/internal/operations"
 	"mcp-telegram/internal/publication"
+	"mcp-telegram/internal/reader"
 	"mcp-telegram/internal/sqlitejournal"
 	"mcp-telegram/internal/telegram"
 	"mcp-telegram/internal/texteditor"
+	"mcp-telegram/internal/voice"
 	"mcp-telegram/internal/webreader"
 )
 
@@ -52,27 +55,61 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 }
 
 func runConfigured(ctx context.Context, cmd command, out io.Writer, c config.Config, address string) (err error) {
-	store, err := sqlitejournal.Open(ctx, c.Database, c.Channel)
+	if cmd.name == "resume" && c.ApprovalRequired {
+		return publication.Code("telegram_approval_required_use_article_review")
+	}
+	if !telegram.ValidBaseURL(c.APIBaseURL) || !safeMediaRoot(c.MediaRoot, c.Database) {
+		return publication.Code("invalid_configuration")
+	}
+	var store *sqlitejournal.Store
+	if c.Targets == nil {
+		store, err = sqlitejournal.Open(ctx, c.Database, c.Channel)
+	} else {
+		store, err = sqlitejournal.OpenTargets(ctx, c.Database, c.Targets, c.BotToken)
+	}
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, store.Close()) }()
+	store.SetPublicationLimit(c.PublicationsPerHour)
 	if err := store.Recover(ctx); err != nil {
 		return err
 	}
 	client := newHTTPClient()
 	defer client.CloseIdleConnections()
-	sender := telegram.New(client, c.BotToken, c.Channel)
+	options := telegram.Options{BaseURL: c.APIBaseURL, MediaRoot: c.MediaRoot, MaxInlineBytes: int64(c.InlineBytes), UploadTimeout: time.Duration(c.UploadTimeout) * time.Second}
+	var source *reader.Service
+	if cmd.name == "serve" && len(c.Reader.Sources) != 0 {
+		driver, stop, err := webreader.Start(c.Reader, c.Database)
+		if err != nil {
+			return err
+		}
+		defer stop()
+		source = reader.NewService(driver, c.Reader)
+		options.Reader = mediaReader(source)
+	}
+	sender := telegram.New(client, c.BotToken, c.Channel, options)
 	publisher := publication.NewPublisher(store, sender, c.PublicationsPerHour)
 	defer publisher.Close()
 	articles := publication.NewArticlePublisher(store, sender, c.Channel, c.PublicationsPerHour)
+	publisher.SetTargets(c.Targets)
+	articles.SetTargets(c.Targets)
+	ops := &operations.Service{Journal: store, Targets: c.Targets, Actions: c.Actions, Client: sender, Editor: c.ReviewerID}
 	services := &mcpserver.Publications{
+		Targets:  c.Targets,
 		Digests:  publisher,
-		Articles: articles,
+		Articles: approval.NewDirect(store, articles, c.Channel, c.Targets),
 	}
 	var reviews *approval.Service
+	if c.Targets != nil {
+		services.Operations = ops
+	}
 	if c.ApprovalRequired {
-		reviews = approval.New(store, articles, telegram.NewReviewBot(client, c.BotToken, c.ReviewerID), c.ReviewerID, c.Channel)
+		bot := telegram.NewReviewBot(client, c.BotToken, c.ReviewerID, options)
+		ops.Bot = bot
+		reviews = approval.New(store, articles, bot, c.ReviewerID, c.Channel)
+		reviews.SetTargets(c.Targets)
+		reviews.OperationCallback = ops.Callback
 		services.Articles = reviews
 	}
 	if cmd.name != "serve" {
@@ -91,19 +128,23 @@ func runConfigured(ctx context.Context, cmd command, out io.Writer, c config.Con
 			return err
 		}
 	}
-	if len(c.Reader.Sources) != 0 {
-		source, stop, err := webreader.Start(c.Reader, c.Database)
-		if err != nil {
-			return err
-		}
-		defer stop()
+	retention := 0
+	if source != nil {
 		services.Reader = source
+		ops.Reader = source.Restricted(false, false)
+		if c.VoiceEnabled {
+			retention = c.VoiceRetentionHours
+			services.Voice = &voice.Service{Source: source, Cache: store, Options: c.Options, Client: client}
+		}
+	}
+	if err := store.PurgeTranscripts(ctx, retention); err != nil {
+		return err
 	}
 	handler := newMCPHandler(c, services, store.Ping, client)
 	server := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
+		ReadTimeout:       time.Duration(c.ReadTimeout) * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    16384,
 		ErrorLog:          log.New(io.Discard, "", 0),
@@ -125,10 +166,12 @@ func newMCPHandler(c config.Config, publications *mcpserver.Publications, health
 	var verifier auth.TokenVerifier
 	if c.AuthMode == config.AuthOAuth {
 		verifier = mcpserver.NewVerifier(mcpserver.AuthConfig{
-			Issuer: c.Issuer, JWKSURL: c.JWKSURL, ResourceURL: c.ResourceURL(), Subject: c.Subject,
+			Subjects: c.Access.Subjects,
+			Issuer:   c.Issuer, JWKSURL: c.JWKSURL, ResourceURL: c.ResourceURL(), Subject: c.Subject,
 		}, client).Verify
 	}
 	return mcpserver.Handler(mcpserver.Config{
+		Access: c.Access, BodyBytes: c.MaxBodyBytes, MaxInlineBytes: c.InlineBytes,
 		ApprovalRequired: c.ApprovalRequired,
 		AuthMode:         c.AuthMode, BearerToken: c.BearerToken, Channel: c.Channel,
 		BaseURL: c.BaseURL, Issuer: c.Issuer, Scope: c.Scope, CallsPerMinute: c.CallsPerMinute,

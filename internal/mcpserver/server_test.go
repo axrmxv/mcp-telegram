@@ -108,14 +108,14 @@ func TestStreamableHTTPContract(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 	for _, tool := range listing.Result.Tools {
-		if tool.Name == "publish_digest" && (tool.Annotations.ReadOnlyHint || len(tool.InputSchema.Properties) != 3 || tool.Meta["securitySchemes"] == nil) {
+		if tool.Name == "publish_digest" && (tool.Annotations.ReadOnlyHint || len(tool.InputSchema.Properties) != 5 || tool.InputSchema.Properties["message_thread_id"] == nil || tool.InputSchema.Properties["target_chat_id"] == nil || tool.Meta["securitySchemes"] == nil) {
 			t.Fatal(w.Body.String())
 		}
 		if tool.Name == "publish_publication" {
 			if tool.Annotations.ReadOnlyHint || tool.Annotations.OpenWorldHint == nil || !*tool.Annotations.OpenWorldHint || tool.Meta["securitySchemes"] == nil {
 				t.Fatal("invalid article publishing metadata", w.Body.String())
 			}
-			if len(tool.InputSchema.Properties) != 5 || tool.InputSchema.Properties["publication_id"] == nil || tool.OutputSchema.Properties["message_id"] == nil {
+			if tool.InputSchema.Properties["target_chat_id"] == nil || tool.InputSchema.Properties["message_thread_id"] == nil || tool.InputSchema.Properties["media"] == nil || tool.InputSchema.Properties["publication_id"] == nil || tool.OutputSchema.Properties["message_id"] == nil {
 				t.Fatal("invalid article publishing schemas", w.Body.String())
 			}
 		}
@@ -123,7 +123,7 @@ func TestStreamableHTTPContract(t *testing.T) {
 			if !tool.Annotations.ReadOnlyHint || tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint || tool.Meta["securitySchemes"] == nil {
 				t.Fatal("invalid preview metadata", w.Body.String())
 			}
-			if len(tool.InputSchema.Properties) != 4 || len(tool.OutputSchema.Properties) != 4 || tool.OutputSchema.Properties["chat_id"] == nil {
+			if tool.InputSchema.Properties["target_chat_id"] == nil || tool.InputSchema.Properties["message_thread_id"] == nil || tool.InputSchema.Properties["media"] == nil || tool.OutputSchema.Properties["target_chat_id"] == nil || tool.OutputSchema.Properties["message_thread_id"] == nil || tool.OutputSchema.Properties["chat_id"] == nil {
 				t.Fatal("invalid preview schemas", w.Body.String())
 			}
 		}

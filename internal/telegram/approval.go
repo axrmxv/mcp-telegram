@@ -18,6 +18,7 @@ import (
 )
 
 type ReviewBot struct {
+	options  Options
 	client   *http.Client
 	token    string
 	editor   int64
@@ -27,10 +28,10 @@ type ReviewBot struct {
 
 var _ approval.Bot = (*ReviewBot)(nil)
 
-func NewReviewBot(client *http.Client, token string, editor int64) *ReviewBot {
+func NewReviewBot(client *http.Client, token string, editor int64, settings ...Options) *ReviewBot {
 	c := botHTTPClient(client)
 	c.Timeout = 35 * time.Second
-	return &ReviewBot{client: c, token: token, editor: editor, sendGate: make(chan struct{}, 1)}
+	return &ReviewBot{options: botOptions(settings), client: c, token: token, editor: editor, sendGate: make(chan struct{}, 1)}
 }
 func (b *ReviewBot) request(ctx context.Context, method string, payload, result any) error {
 	if b.editor <= 0 || b.token == "" {
@@ -40,7 +41,7 @@ func (b *ReviewBot) request(ctx context.Context, method string, payload, result 
 	if err != nil {
 		return publication.Code("invalid_review_request")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.telegram.org/bot"+b.token+"/"+method, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.options.apiURL()+"/bot"+b.token+"/"+method, bytes.NewReader(body))
 	if err != nil {
 		return publication.Code("invalid_review_request")
 	}
@@ -102,25 +103,10 @@ func (b *ReviewBot) SendPost(ctx context.Context, text, image string) (string, e
 }
 
 func (b *ReviewBot) send(ctx context.Context, method string, payload map[string]any) (approval.Message, error) {
-	// Serialize sends so a slow request can't be overtaken by a later one.
-	// A canceled caller must not wait for another request's network timeout.
-	select {
-	case b.sendGate <- struct{}{}:
-		defer func() { <-b.sendGate }()
-	case <-ctx.Done():
-		return approval.Message{}, ctx.Err()
-	}
-	if err := ctx.Err(); err != nil {
+	if err := b.waitSend(ctx); err != nil {
 		return approval.Message{}, err
 	}
-	if delay := time.Until(b.lastSend.Add(1100 * time.Millisecond)); delay > 0 {
-		select {
-		case <-ctx.Done():
-			return approval.Message{}, ctx.Err()
-		case <-time.After(delay):
-		}
-	}
-	b.lastSend = time.Now()
+	defer func() { <-b.sendGate }()
 	var message approval.Message
 	if err := b.request(ctx, method, payload, &message); err != nil {
 		return approval.Message{}, err
@@ -197,7 +183,7 @@ func (b *ReviewBot) ReadTextFile(ctx context.Context, doc approval.Document) (st
 	for i := range segments {
 		segments[i] = url.PathEscape(segments[i])
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.telegram.org/file/bot"+b.token+"/"+strings.Join(segments, "/"), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.options.apiURL()+"/file/bot"+b.token+"/"+strings.Join(segments, "/"), nil)
 	if err != nil {
 		return "", publication.Code("invalid_edit_file")
 	}
@@ -214,4 +200,31 @@ func (b *ReviewBot) ReadTextFile(ctx context.Context, doc approval.Document) (st
 		return "", publication.Code("invalid_edit_file")
 	}
 	return strings.TrimPrefix(string(raw), "\ufeff"), nil
+}
+
+func (b *ReviewBot) waitSend(ctx context.Context) (err error) {
+	// Serialize sends so a slow request can't be overtaken by a later one.
+	// A canceled caller must not wait for another request's network timeout.
+	select {
+	case b.sendGate <- struct{}{}:
+		defer func() {
+			if err != nil {
+				<-b.sendGate
+			}
+		}()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if delay := time.Until(b.lastSend.Add(1100 * time.Millisecond)); delay > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+	b.lastSend = time.Now()
+	return nil
 }

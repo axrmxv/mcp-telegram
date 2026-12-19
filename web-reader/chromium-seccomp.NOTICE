@@ -1,0 +1,6 @@
+chromium-seccomp.json is adapted from Playwright v1.66.1.
+https://github.com/microsoft/playwright/blob/v1.66.1/utils/docker/seccomp_profile.json
+Copyright (c) Microsoft Corporation. Licensed under Apache-2.0 (see chromium-seccomp.LICENSE).
+
+Local change: the seccomp filter permits chroot for Chromium's namespace
+sandbox without requiring CAP_SYS_CHROOT in the container capability set.

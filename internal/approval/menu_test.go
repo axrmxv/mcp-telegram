@@ -2,6 +2,7 @@ package approval_test
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -22,7 +23,7 @@ func TestLegacyKeyboardNavigationDuringEditDoesNotChangeDraft(t *testing.T) {
 				t.Fatal(err)
 			}
 			handle(t, f.service, editorMessage(label, edit.PromptID))
-			if got := f.draft(t, d.Request.PublicationID); got != d {
+			if got := f.draft(t, d.Request.PublicationID); !reflect.DeepEqual(got, d) {
 				t.Fatal("menu button was used as edit input", got)
 			}
 			_, err = f.store.GetEdit(t.Context(), reviewEditor)
@@ -98,7 +99,7 @@ func TestInlineMenuNavigatesInPlaceAndPreservesEdit(t *testing.T) {
 	if _, err = f.store.GetEdit(t.Context(), reviewEditor); !errors.Is(err, publication.Code("edit_not_started")) {
 		t.Fatal("inline cancellation did not clear the edit", err)
 	}
-	if got := f.draft(t, d.Request.PublicationID); got != d || r.count() != 0 {
+	if got := f.draft(t, d.Request.PublicationID); !reflect.DeepEqual(got, d) || r.count() != 0 {
 		t.Fatal("navigation changed the draft or invoked a text model")
 	}
 	f.public.calls(t, 0)

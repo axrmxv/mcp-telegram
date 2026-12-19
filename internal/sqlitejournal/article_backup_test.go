@@ -3,6 +3,7 @@ package sqlitejournal
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"mcp-telegram/internal/publication"
@@ -50,7 +51,7 @@ func TestColdBackupRestoresArticleReceipt(t *testing.T) {
 	if err := restored.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if replay := reserveTestArticle(t, restored, id); replay != before || replay.Status != publication.ArticlePublished || replay.MessageID != 42 {
+	if replay := reserveTestArticle(t, restored, id); !reflect.DeepEqual(replay, before) || replay.Status != publication.ArticlePublished || replay.MessageID != 42 {
 		t.Fatalf("restored receipt = %+v, original = %+v", replay, before)
 	}
 }

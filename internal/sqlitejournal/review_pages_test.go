@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -77,7 +78,7 @@ func TestReviewPageMigrationPreservesReceiptsAndActiveEdits(t *testing.T) {
 		t.Fatal("legacy receipt changed", status)
 	}
 	d, err := s.Review(t.Context(), in.PublicationID)
-	if err != nil || d.Request != in || d.State != "pending" || d.ImageFileID != "" {
+	if err != nil || !reflect.DeepEqual(d.Request, in) || d.State != "pending" || d.ImageFileID != "" {
 		t.Fatal("legacy review changed", d, err)
 	}
 	edit, err := s.GetEdit(t.Context(), 123)
@@ -131,7 +132,7 @@ func TestReconcilePageEditKeepsOriginalAddress(t *testing.T) {
 	before := getArticle(t, s, id)
 	other := publication.ArticleOutcome{State: publication.ArticlePublished, Path: "Other", URL: "https://telegra.ph/Other"}
 	checkCode(t, s.ReconcileArticle(ctx, id, publication.PageStage, other), "invalid_article_reconciliation")
-	if got := getArticle(t, s, id); got != before || got.Status != publication.ArticleNeedsReview {
+	if got := getArticle(t, s, id); !reflect.DeepEqual(got, before) || got.Status != publication.ArticleNeedsReview {
 		t.Fatal("invalid confirmation changed the journal", got)
 	}
 	if err := s.ReconcileArticle(ctx, id, publication.PageStage, page); err != nil {
@@ -173,10 +174,10 @@ func TestLinkedDraftNeedsFreshApproval(t *testing.T) {
 		}
 	}
 	d, err := s.Review(ctx, in.PublicationID)
-	if err != nil || d.Token == token || d.MessageID != 0 || d.Revision != 2 || d.State != "pending" || d.Request != in || d.Original != legacy || d.ImageFileID != "pinned-photo" {
+	if err != nil || d.Token == token || d.MessageID != 0 || d.Revision != 2 || d.State != "pending" || !reflect.DeepEqual(d.Request, in) || d.Original != legacy || d.ImageFileID != "pinned-photo" {
 		t.Fatal(d, err)
 	}
-	if repeated, created, err := s.CreateReview(ctx, in, 123, strings.Repeat("c", 32)); err != nil || created || repeated != d {
+	if repeated, created, err := s.CreateReview(ctx, in, 123, strings.Repeat("c", 32)); err != nil || created || !reflect.DeepEqual(repeated, d) {
 		t.Fatal("migrated draft cannot be retried", err)
 	}
 	changed := in

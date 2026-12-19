@@ -32,6 +32,7 @@ type Sender interface {
 // Publisher owns accepted deliveries independently of individual MCP requests.
 // Call Close before closing its journal or HTTP client.
 type Publisher struct {
+	targets  *Targets
 	journal  Journal
 	sender   Sender
 	limit    int
@@ -53,6 +54,8 @@ func NewPublisher(journal Journal, sender Sender, limit int) *Publisher {
 	}
 }
 
+func (p *Publisher) SetTargets(t *Targets) { p.targets = t }
+
 func (p *Publisher) Close() {
 	p.mu.Lock()
 	p.closed = true
@@ -71,6 +74,9 @@ func (p *Publisher) Status(ctx context.Context, id string) (Snapshot, error) {
 func (p *Publisher) Publish(ctx context.Context, d Digest) (Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, err
+	}
+	if p.targets == nil && (d.TargetChatID != "" || d.MessageThreadID != 0) {
+		return Snapshot{}, Code("target_not_allowed")
 	}
 	if err := d.Validate(); err != nil {
 		return Snapshot{}, err
@@ -153,6 +159,18 @@ func (p *Publisher) deliver(id string) {
 	case <-p.ctx.Done():
 		return
 	}
+	ctx := p.ctx
+	if p.targets != nil {
+		status, err := p.journal.Status(ctx, id)
+		if err != nil {
+			return
+		}
+		route, err := p.targets.Check(status.ChatID, status.MessageThreadID)
+		if err != nil {
+			return
+		}
+		ctx = WithRoute(ctx, route)
+	}
 	parts, err := p.journal.Pending(p.ctx, id)
 	if err != nil {
 		return
@@ -163,7 +181,7 @@ func (p *Publisher) deliver(id string) {
 				return
 			}
 		}
-		if err := p.sendPart(id, part); err != nil {
+		if err := p.sendPart(ctx, id, part); err != nil {
 			return
 		}
 		p.nextPart = time.Now().Add(partInterval)
@@ -178,12 +196,12 @@ func (p *Publisher) finishPart(id string, number int, state PartState, messageID
 	return p.journal.SetPart(ctx, id, number, state, messageID, code)
 }
 
-func (p *Publisher) sendPart(id string, part PendingPart) error {
+func (p *Publisher) sendPart(ctx context.Context, id string, part PendingPart) error {
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if err := p.journal.SetPart(p.ctx, id, part.Number, PartSending, nil, nil); err != nil {
 			return err
 		}
-		messageID, err := p.sender.Send(p.ctx, part.Text)
+		messageID, err := p.sender.Send(ctx, part.Text)
 		if err == nil {
 			return p.finishPart(id, part.Number, PartSent, &messageID, nil)
 		}

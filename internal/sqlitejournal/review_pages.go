@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	"mcp-telegram/internal/approval"
@@ -140,7 +141,10 @@ func reviseReviewArticle(ctx context.Context, tx *sql.Tx, in publication.Article
 	if err != nil {
 		return err
 	}
-	if d.Request.ImageURL != in.ImageURL || d.Request.ImageBase64 != in.ImageBase64 || d.Request.ImageFileID != in.ImageFileID {
+	if d.Request.TargetChatID != in.TargetChatID || d.Request.MessageThreadID != in.MessageThreadID {
+		return publication.Code("publication_conflict")
+	}
+	if !slices.Equal(d.Request.Media, in.Media) || d.Request.ImageURL != in.ImageURL || d.Request.ImageBase64 != in.ImageBase64 || d.Request.ImageFileID != in.ImageFileID {
 		if _, err = tx.ExecContext(ctx, "UPDATE reviews SET image_file_id='' WHERE id=?", in.PublicationID); err != nil {
 			return err
 		}

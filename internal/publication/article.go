@@ -10,18 +10,24 @@ import (
 const maxAnnouncementRunes = 4096
 
 type ArticleInput struct {
+	Content
+	TargetChatID    string `json:"target_chat_id,omitempty" jsonschema:"Canonical id from list_telegram_targets. Omit only for the configured default."`
+	MessageThreadID int64  `json:"message_thread_id,omitempty" jsonschema:"Optional allowed topic in the selected supergroup."`
+
 	Announcement string `json:"announcement"`
 	ImageURL     string `json:"image_url,omitempty" jsonschema:"Optional public HTTPS photo URL. With a photo the post must fit 1024 characters."`
-	ImageBase64  string `json:"image_base64,omitempty" jsonschema:"Optional JPEG or PNG attachment encoded as plain base64, at most 128 KiB decoded. Mutually exclusive with image_url. The total MCP request must fit 256 KiB."`
+	ImageBase64  string `json:"image_base64,omitempty" jsonschema:"Optional JPEG or PNG attachment encoded as plain base64, at most 128 KiB decoded. Mutually exclusive with image_url. The default total MCP request limit is 256 KiB."`
 	ImageFileID  string `json:"image_file_id,omitempty" jsonschema:"Optional existing Telegram photo file_id belonging to this bot. Use only one of image_url, image_base64 and image_file_id."`
 }
 
 type ArticlePreview struct {
-	Announcement  string `json:"announcement"`
-	ImageURL      string `json:"image_url,omitempty"`
-	ImageAttached bool   `json:"image_attached,omitempty"`
-	ImageBase64   string `json:"-"`
-	ImageFileID   string `json:"-"`
+	Content
+	Files         []MediaItem `json:"-"`
+	Announcement  string      `json:"announcement"`
+	ImageURL      string      `json:"image_url,omitempty"`
+	ImageAttached bool        `json:"image_attached,omitempty"`
+	ImageBase64   string      `json:"-"`
+	ImageFileID   string      `json:"-"`
 }
 
 func (in ArticleInput) HasImage() bool {
@@ -42,10 +48,26 @@ func (p ArticlePreview) PhotoSource() string {
 
 // PreviewArticle renders the text locally, exactly as it will appear in Telegram.
 func PreviewArticle(input ArticleInput) (ArticlePreview, error) {
-	if !utf8.ValidString(input.Announcement) || strings.TrimSpace(input.Announcement) == "" {
+	if err := input.validateContent(); err != nil {
+		return ArticlePreview{}, err
+	}
+	if !utf8.ValidString(input.Announcement) || !input.Special() && len(input.Media) == 0 && strings.TrimSpace(input.Announcement) == "" {
 		return ArticlePreview{}, Code("invalid_announcement")
 	}
-	announcement := normalizeNewlines(input.Announcement)
+	normalized := normalizeNewlines(input.Announcement)
+	if len(input.Entities) > 0 && normalized != input.Announcement {
+		return ArticlePreview{}, badFormat
+	}
+	announcement, entities, err := FormatText(normalized, input.ParseMode, input.Entities)
+	if err != nil {
+		return ArticlePreview{}, err
+	}
+	if len(input.Media) > 0 && utf8.RuneCountInString(announcement) > 1024 {
+		return ArticlePreview{}, Code("media_caption_too_long")
+	}
+	if input.Announcement != "" && strings.TrimSpace(announcement) == "" {
+		return ArticlePreview{}, Code("invalid_announcement")
+	}
 	if utf8.RuneCountInString(announcement) > maxAnnouncementRunes {
 		return ArticlePreview{}, Code("announcement_too_long")
 	}
@@ -69,7 +91,14 @@ func PreviewArticle(input ArticleInput) (ArticlePreview, error) {
 		}
 	}
 
+	content := input.Content
+	content.Entities = entities
+	content.Media = nil
+	for _, m := range input.Media {
+		content.Media = append(content.Media, MediaItem{Type: m.Type, Filename: m.Filename})
+	}
 	preview := ArticlePreview{
+		Content: content, Files: input.Media,
 		Announcement:  announcement,
 		ImageURL:      input.ImageURL,
 		ImageBase64:   input.ImageBase64,
