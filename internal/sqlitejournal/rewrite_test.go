@@ -45,7 +45,7 @@ func TestReviewEditMigrationPreservesActiveSessions(t *testing.T) {
 	}
 	// This is the deployed schema before instruction edits and rewrite jobs.
 	oldSchema := strings.Split(schema, "CREATE TABLE IF NOT EXISTS review_rewrites")[0]
-	oldSchema = strings.Replace(oldSchema, "'post','article','title','instruction'", "'post','article','title'", 1)
+	oldSchema = strings.Replace(oldSchema, "'post','instruction','image'", "'post','article','title'", 1)
 	if _, err = db.ExecContext(t.Context(), oldSchema); err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestReviewEditMigrationPreservesActiveSessions(t *testing.T) {
 	if err = old.DeliverReview(t.Context(), in.PublicationID, token, 40, false); err != nil {
 		t.Fatal(err)
 	}
-	e := approval.Edit{PublicationID: in.PublicationID, Token: token, Field: "article", PromptID: 41}
+	e := approval.Edit{PublicationID: in.PublicationID, Token: token, Field: "post", PromptID: 41}
 	if err = old.SaveEdit(t.Context(), 123, e); err != nil {
 		t.Fatal(err)
 	}
@@ -123,8 +123,7 @@ func TestRewriteAppliesOneRevisionAndPreservesMCPIdentity(t *testing.T) {
 		t.Fatal("duplicate instruction was accepted", created, err)
 	}
 	updated := in
-	updated.Title = "Новый заголовок"
-	updated.ArticleText = "Статья после правки словами."
+
 	updated.Announcement = "Пост после правки словами 🤖"
 	newToken := strings.Repeat("b", 32)
 	d, err := s.ApplyRewrite(t.Context(), 123, e, 100, updated, newToken)
@@ -208,7 +207,7 @@ func TestRewriteRejectsMismatchedSessionAndInvalidOutput(t *testing.T) {
 		t.Fatal("model changed publication ID", err)
 	}
 	invalid := in
-	invalid.ArticleText = ""
+	invalid.Announcement = ""
 	if _, err := s.ApplyRewrite(t.Context(), 123, e, 100, invalid, strings.Repeat("b", 32)); err == nil {
 		t.Fatal("invalid model output applied")
 	}

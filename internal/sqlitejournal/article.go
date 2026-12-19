@@ -10,7 +10,9 @@ import (
 
 var _ publication.ArticleJournal = (*Store)(nil)
 
-const articleStatusQuery = `SELECT id, channel, revision, stage, state, article_path, article_url, message_id, error,
+const articleStatusQuery = `SELECT id, channel, revision, stage, state,
+	CASE WHEN format_version=1 THEN article_path ELSE '' END,
+	CASE WHEN format_version=1 THEN article_url ELSE '' END, message_id, error,
 	COALESCE((SELECT image_file_id FROM reviews WHERE reviews.id=articles.id),'')
 	FROM articles WHERE id=?`
 
@@ -76,8 +78,13 @@ func (s *Store) reserveArticle(ctx context.Context, id, token, channel, hash str
 				return err
 			}
 			const insert = `INSERT INTO articles (id,channel,sha,format_version,created,stage,state)
-				VALUES (?,?,?,?,?,'telegraph','pending')`
-			if _, err := tx.ExecContext(ctx, insert, id, channel, hash, formatVersion, now()); err != nil {
+				VALUES (?,?,?,?,?,?,'pending')`
+			// Current callers always reserve the Telegram-only format.
+			stage := publication.AnnouncementStage
+			if formatVersion == 1 {
+				stage = publication.PageStage
+			}
+			if _, err := tx.ExecContext(ctx, insert, id, channel, hash, formatVersion, now(), stage); err != nil {
 				return err
 			}
 			if err := event(ctx, tx, id, nil, "article_created"); err != nil {

@@ -19,7 +19,6 @@ import (
 	"mcp-telegram/internal/publication"
 	"mcp-telegram/internal/sqlitejournal"
 	"mcp-telegram/internal/telegram"
-	"mcp-telegram/internal/telegraph"
 	"mcp-telegram/internal/texteditor"
 	"mcp-telegram/internal/webreader"
 )
@@ -66,11 +65,7 @@ func runConfigured(ctx context.Context, cmd command, out io.Writer, c config.Con
 	sender := telegram.New(client, c.BotToken, c.Channel)
 	publisher := publication.NewPublisher(store, sender, c.PublicationsPerHour)
 	defer publisher.Close()
-	var pages publication.PageCreator
-	if c.TelegraphToken != "" {
-		pages = telegraph.New(client, c.TelegraphToken)
-	}
-	articles := publication.NewArticlePublisher(store, pages, sender, c.Channel, c.PublicationsPerHour)
+	articles := publication.NewArticlePublisher(store, sender, c.Channel, c.PublicationsPerHour)
 	services := &mcpserver.Publications{
 		Digests:  publisher,
 		Articles: articles,

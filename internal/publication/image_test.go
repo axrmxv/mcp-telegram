@@ -20,7 +20,7 @@ func encodedPNG(t *testing.T, width, height int) string {
 }
 
 func TestInlineImagePreviewDoesNotExposeBytes(t *testing.T) {
-	in := ArticleInput{Title: "Title", ArticleText: "Article", Announcement: "Post", ImageBase64: encodedPNG(t, 2, 2)}
+	in := ArticleInput{Announcement: "Post", ImageBase64: encodedPNG(t, 2, 2)}
 	preview, err := PreviewArticle(in)
 	if err != nil || !preview.ImageAttached || preview.PhotoSource() != "upload:"+in.ImageBase64 {
 		t.Fatal(preview.ImageAttached, err)
@@ -34,7 +34,7 @@ func TestInlineImagePreviewDoesNotExposeBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	in.ImageURL = ""
-	in.Announcement = strings.Repeat("a", 1024)
+	in.Announcement = strings.Repeat("a", 1025)
 	if _, err = PreviewArticle(in); SafeError(err) != "photo_caption_too_long" {
 		t.Fatal(err)
 	}

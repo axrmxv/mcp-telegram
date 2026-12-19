@@ -41,7 +41,7 @@ func TestApprovalMCPContract(t *testing.T) {
 	p := publisher(t, s, func(context.Context, string) (int64, error) { publicSends++; return 17, nil })
 	articles := &reviewArticles{}
 	h := Handler(c, &Publications{Digests: p, Articles: articles}, s.Ping, nil)
-	input := publication.ArticleRequest{PublicationID: "review:mcp:01", ArticleInput: publication.ArticleInput{Title: "Exact title", ArticleText: "First paragraph.\n\nSecond paragraph.", Announcement: "Exact post text."}}
+	input := publication.ArticleRequest{PublicationID: "review:mcp:01", ArticleInput: publication.ArticleInput{Announcement: "Exact post text."}}
 	input.ImageURL = "https://example.com/image.jpg"
 
 	w := rpc(t, h, c.BearerToken, "initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]string{"name": "review-test", "version": "1"}})
@@ -69,12 +69,18 @@ func TestApprovalMCPContract(t *testing.T) {
 	}
 	found := false
 	for _, tool := range listing.Result.Tools {
+		if tool.Name == "submit_publication_for_review" || tool.Name == "publish_publication" || tool.Name == "preview_publication" {
+			props := tool.InputSchema.Properties
+			if props["title"] != nil || props["article_text"] != nil || props["announcement"] == nil {
+				t.Fatal("unexpected post schema", tool.Name, props)
+			}
+		}
 		if tool.Name == "submit_publication_for_review" {
 			found = true
-			if tool.Annotations.ReadOnlyHint || tool.Annotations.OpenWorldHint == nil || !*tool.Annotations.OpenWorldHint || len(tool.InputSchema.Properties) != 7 || tool.InputSchema.Properties["publication_id"] == nil {
-				t.Fatal("review is an authenticated external write with the article schema", w.Body.String())
+			if tool.Annotations.ReadOnlyHint || tool.Annotations.OpenWorldHint == nil || !*tool.Annotations.OpenWorldHint || len(tool.InputSchema.Properties) != 5 || tool.InputSchema.Properties["publication_id"] == nil {
+				t.Fatal("review is an authenticated external write with the post schema", w.Body.String())
 			}
-			if tool.InputSchema.Properties["image_url"] == nil || tool.InputSchema.Properties["image_base64"] == nil || tool.InputSchema.Properties["image_file_id"] == nil || len(tool.InputSchema.Required) != 4 {
+			if tool.InputSchema.Properties["image_url"] == nil || tool.InputSchema.Properties["image_base64"] == nil || tool.InputSchema.Properties["image_file_id"] == nil || len(tool.InputSchema.Required) != 2 {
 				t.Fatal("image_url must be optional", w.Body.String())
 			}
 		}
@@ -91,10 +97,16 @@ func TestApprovalMCPContract(t *testing.T) {
 		t.Fatal("unauthenticated review request reached the service")
 	}
 	w = rpc(t, h, c.BearerToken, "tools/call", map[string]any{"name": "preview_publication", "arguments": input.ArticleInput})
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), input.Title) || len(articles.inputs) != 0 {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), input.Announcement) || len(articles.inputs) != 0 {
 		t.Fatal("preview must not send a review", w.Code, w.Body.String())
 	}
 	for _, name := range []string{"submit_publication_for_review", "publish_publication"} {
+		old := map[string]string{"publication_id": input.PublicationID, "title": "Old title", "article_text": "Old body", "announcement": input.Announcement}
+		before := len(articles.inputs)
+		w = rpc(t, h, c.BearerToken, "tools/call", map[string]any{"name": name, "arguments": old})
+		if !strings.Contains(w.Body.String(), `"isError":true`) || len(articles.inputs) != before {
+			t.Fatal("legacy input reached delivery", w.Body.String())
+		}
 		w = rpc(t, h, c.BearerToken, "tools/call", map[string]any{"name": name, "arguments": input})
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"awaiting_approval"`) || !strings.Contains(w.Body.String(), `"stage":"review"`) {
 			t.Fatal("article command did not return approval status", name, w.Code, w.Body.String())

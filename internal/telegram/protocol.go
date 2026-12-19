@@ -8,20 +8,6 @@ import (
 	"mcp-telegram/internal/publication"
 )
 
-type sendMessageRequest struct {
-	ChatID             string          `json:"chat_id"`
-	Text               string          `json:"text"`
-	Entities           []messageEntity `json:"entities,omitempty"`
-	LinkPreviewOptions previewOptions  `json:"link_preview_options"`
-}
-
-type messageEntity struct {
-	Type   string `json:"type"`
-	Offset int    `json:"offset"`
-	Length int    `json:"length"`
-	URL    string `json:"url"`
-}
-
 type previewOptions struct {
 	IsDisabled bool `json:"is_disabled"`
 }

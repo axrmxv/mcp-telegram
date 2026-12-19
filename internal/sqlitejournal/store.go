@@ -64,12 +64,6 @@ func (s *Store) initialize(ctx context.Context, channel string) error {
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return err
 	}
-	if err := s.migrateReviewEdits(ctx); err != nil {
-		return err
-	}
-	if err := s.migrateReviewPages(ctx); err != nil {
-		return err
-	}
 	if _, err := s.db.ExecContext(ctx, "INSERT OR IGNORE INTO metadata VALUES ('channel', ?)", channel); err != nil {
 		return err
 	}
@@ -80,27 +74,33 @@ func (s *Store) initialize(ctx context.Context, channel string) error {
 	if current != channel {
 		return publication.Code("database_channel_mismatch")
 	}
+	if err := s.migrateReviewEdits(ctx); err != nil {
+		return err
+	}
+	if err := s.migrateReviewPages(ctx); err != nil {
+		return err
+	}
 	return nil
 }
 
 // SQLite cannot change a CHECK constraint in place. Replace the old table in
-// one transaction so a restart never loses the editor's active reply session.
+// one transaction and retain only supported edit sessions.
 func (s *Store) migrateReviewEdits(ctx context.Context) error {
 	return s.transaction(ctx, func(tx *sql.Tx) error {
 		var definition string
 		if err := tx.QueryRowContext(ctx, "SELECT sql FROM sqlite_master WHERE type='table' AND name='review_edits'").Scan(&definition); err != nil {
 			return err
 		}
-		if strings.Contains(definition, "'image'") && strings.Contains(definition, "'instruction'") {
+		if strings.Contains(definition, "'image'") && strings.Contains(definition, "'instruction'") && !strings.Contains(definition, "'article'") {
 			return nil
 		}
 		_, err := tx.ExecContext(ctx, `CREATE TABLE review_edits_migrated (
 		 editor INTEGER PRIMARY KEY, review_id TEXT NOT NULL REFERENCES reviews(id), token TEXT NOT NULL,
-		 field TEXT NOT NULL CHECK(field IN ('post','article','title','instruction','image')),
+		 field TEXT NOT NULL CHECK(field IN ('post','instruction','image')),
 		 prompt_id INTEGER NOT NULL CHECK(prompt_id > 0)
 		);
 		INSERT INTO review_edits_migrated(editor,review_id,token,field,prompt_id)
-		 SELECT editor,review_id,token,field,prompt_id FROM review_edits;
+		 SELECT editor,review_id,token,field,prompt_id FROM review_edits WHERE field IN ('post','instruction','image');
 		DROP TABLE review_edits;
 		ALTER TABLE review_edits_migrated RENAME TO review_edits;`)
 		return err

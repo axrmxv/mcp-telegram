@@ -16,7 +16,6 @@ PUBLIC_BASE_URL=http://127.0.0.1:8085
 TELEGRAM_CHANNEL_ID=-100123456
 TELEGRAM_BOT_TOKEN=only-for-the-offline-volume-check
 MCP_BEARER_TOKEN=synthetic-test-bearer-key-for-local-ci
-TELEGRAPH_ACCESS_TOKEN=
 ENV
 
 compose() {

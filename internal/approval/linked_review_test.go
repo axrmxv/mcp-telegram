@@ -2,7 +2,6 @@ package approval_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"errors"
 	"image"
@@ -49,7 +48,7 @@ func TestAttachedPhotoSurvivesEditsRestartAndApproval(t *testing.T) {
 				}
 			}
 			handle(t, f.service, callback(d, "approve"))
-			f.public.calls(t, 1, 1)
+			f.public.calls(t, 1)
 			if !remove && f.public.image != "reviewed-photo-file" {
 				t.Fatal("approval reuploaded a photo instead of its saved file")
 			}
@@ -60,48 +59,20 @@ func TestAttachedPhotoSurvivesEditsRestartAndApproval(t *testing.T) {
 	}
 }
 
-func TestPollConsumesPagePreparationConfigurationFailure(t *testing.T) {
-	f := fixture(t)
-	in := reviewInput()
-	f.service = approval.New(f.store, publication.NewArticlePublisher(f.store, nil, f.public, reviewChannel, 100), f.bot, reviewEditor, reviewChannel)
-	if _, err := f.service.PublishArticle(t.Context(), in); err != nil {
-		t.Fatal(err)
-	}
-	d := f.draft(t, in.PublicationID)
-	u := callback(d, "show")
-	u.ID = 91
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	polls := 0
-	var nextOffset int64
-	f.bot.poll = func(_ context.Context, offset int64) ([]approval.Update, error) {
-		polls++
-		if polls == 1 {
-			return []approval.Update{u}, nil
-		}
-		nextOffset = offset
-		cancel()
-		return nil, nil
-	}
-	f.service.Run(ctx)
-	if nextOffset != 92 || f.bot.sent() != 2 {
-		t.Fatal("handled preparation failure was replayed", nextOffset, f.bot.sent())
-	}
-	f.public.calls(t, 0, 0)
-}
-
-func TestLinkedReviewShowsOnlyPostAndPinsApprovedImage(t *testing.T) {
+func TestReviewShowsOnlyPostAndPinsApprovedImage(t *testing.T) {
 	f := fixture(t)
 	in := reviewInput()
 	in.ImageURL = "https://example.com/photo.jpg"
 	d := f.submit(t, in)
-	f.public.calls(t, 1, 0)
-	if f.bot.sent() != 2 || f.bot.messages[0].text != in.Announcement+"\n\n"+publication.ArticleLinkLabel {
+	f.public.calls(t, 0)
+	if f.bot.sent() != 2 || f.bot.messages[0].text != in.Announcement {
 		t.Fatal("review must contain the exact post and its controls")
 	}
-	for _, m := range f.bot.messages {
-		if strings.Contains(m.text, in.ArticleText) {
-			t.Fatal("full article leaked into the private preview")
+	for _, row := range f.bot.messages[1].buttons {
+		for _, b := range row {
+			if strings.HasPrefix(b.Data, "article:") || strings.HasPrefix(b.Data, "title:") {
+				t.Fatal("obsolete control", b)
+			}
 		}
 	}
 	if d.ImageFileID != "reviewed-photo-file" || f.bot.images[0] != in.ImageURL {
@@ -109,7 +80,7 @@ func TestLinkedReviewShowsOnlyPostAndPinsApprovedImage(t *testing.T) {
 	}
 	f.restart(t)
 	handle(t, f.service, callback(d, "approve"))
-	f.public.calls(t, 1, 1)
+	f.public.calls(t, 1)
 	if f.public.image != d.ImageFileID {
 		t.Fatal("channel delivery fetched a mutable URL instead of the reviewed photo")
 	}
@@ -120,107 +91,7 @@ func TestLinkedReviewShowsOnlyPostAndPinsApprovedImage(t *testing.T) {
 	}
 }
 
-func TestArticleEditsUpdateSamePageBeforeNewReview(t *testing.T) {
-	for _, field := range []string{"post", "title", "article"} {
-		t.Run(field, func(t *testing.T) {
-			f := fixture(t)
-			in := reviewInput()
-			old := f.submit(t, in)
-			handle(t, f.service, callback(old, field))
-			edit, err := f.store.GetEdit(t.Context(), reviewEditor)
-			if err != nil {
-				t.Fatal(err)
-			}
-			handle(t, f.service, editorMessage("Новая редакция", edit.PromptID))
-			d := f.draft(t, in.PublicationID)
-			wantEdits := 1
-			if field == "post" {
-				wantEdits = 0
-			}
-			if f.public.pageEdits != wantEdits || d.State != "pending" {
-				t.Fatal("page update did not precede the new review", d.State, f.public.pageEdits)
-			}
-			status, err := f.service.ArticleStatus(t.Context(), in.PublicationID)
-			if err != nil || status.ArticleURL != reviewPageURL || status.Status != "awaiting_approval" {
-				t.Fatal(status, err)
-			}
-			handle(t, f.service, callback(old, "approve"))
-			f.public.calls(t, 1, 0)
-			handle(t, f.service, callback(d, "approve"))
-			f.public.calls(t, 1, 1)
-			f.public.exact(t, d.Request.ArticleInput)
-		})
-	}
-}
-
-func TestUnknownPageCreationRequiresReconciliationBeforeReview(t *testing.T) {
-	f := fixture(t)
-	in := reviewInput()
-	f.public.pageError = &publication.SendFailure{Outcome: publication.PartUnknown, Code: "telegraph_outcome_unknown"}
-	status, err := f.service.PublishArticle(t.Context(), in)
-	if err != nil || status.Status != publication.ArticleNeedsReview || status.Stage != publication.PageStage || status.NextAction != "operator_reconcile" {
-		t.Fatal(status, err)
-	}
-	d := f.draft(t, in.PublicationID)
-	if d.MessageID != 0 || len(f.bot.images) != 0 {
-		t.Fatal("an uncertain page became actionable")
-	}
-	f.restart(t)
-	if _, err = f.service.PublishArticle(t.Context(), in); err != nil {
-		t.Fatal(err)
-	}
-	handle(t, f.service, callback(d, "show"))
-	f.public.calls(t, 1, 0)
-	if err = f.store.ReconcileArticle(t.Context(), in.PublicationID, publication.PageStage, publication.ArticleOutcome{State: publication.ArticlePublished, Path: "Reviewed-11-29", URL: reviewPageURL}); err != nil {
-		t.Fatal(err)
-	}
-	handle(t, f.service, callback(d, "show"))
-	d = f.draft(t, in.PublicationID)
-	if d.State != "pending" {
-		t.Fatal("reconciled page could not be reviewed", d)
-	}
-	handle(t, f.service, callback(d, "approve"))
-	f.public.calls(t, 1, 1)
-}
-
-func TestUnknownPageEditKeepsURLAndInvalidatesApproval(t *testing.T) {
-	f := fixture(t)
-	in := reviewInput()
-	old := f.submit(t, in)
-	f.public.pageError = &publication.SendFailure{Outcome: publication.PartUnknown, Code: "telegraph_outcome_unknown"}
-	handle(t, f.service, callback(old, "article"))
-	edit, err := f.store.GetEdit(t.Context(), reviewEditor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	handle(t, f.service, editorMessage("Изменённая статья", edit.PromptID))
-	status, err := f.service.ArticleStatus(t.Context(), in.PublicationID)
-	if err != nil || status.Status != publication.ArticleNeedsReview || status.ArticleURL != reviewPageURL || status.Stage != publication.PageStage {
-		t.Fatal(status, err)
-	}
-	f.restart(t)
-	handle(t, f.service, callback(old, "approve"))
-	d := f.draft(t, in.PublicationID)
-	handle(t, f.service, callback(d, "show"))
-	if f.public.pageEdits != 1 {
-		t.Fatal("uncertain edit was repeated")
-	}
-	f.public.calls(t, 1, 0)
-	if err = f.store.ReconcileArticle(t.Context(), in.PublicationID, publication.PageStage, publication.ArticleOutcome{State: publication.ArticlePending}); err != nil {
-		t.Fatal(err)
-	}
-	f.public.pageError = nil
-	handle(t, f.service, callback(d, "show"))
-	if f.public.pageEdits != 2 {
-		t.Fatal("reconciled edit was not retried")
-	}
-	d = f.draft(t, in.PublicationID)
-	handle(t, f.service, callback(d, "approve"))
-	f.public.calls(t, 1, 1)
-	f.public.exact(t, d.Request.ArticleInput)
-}
-
-func TestEditorCanReplaceAndRemoveImageWithoutRepublishingPage(t *testing.T) {
+func TestEditorCanReplaceAndRemoveImage(t *testing.T) {
 	f := fixture(t)
 	in := reviewInput()
 	in.ImageURL = "https://example.com/first.jpg"
@@ -253,10 +124,8 @@ func TestEditorCanReplaceAndRemoveImageWithoutRepublishingPage(t *testing.T) {
 		}
 		handle(t, f.service, callback(old, "approve"))
 	}
-	f.public.calls(t, 1, 0)
-	if f.public.pageEdits != 0 {
-		t.Fatal("image edit updated the article")
-	}
+	f.public.calls(t, 0)
+
 	handle(t, f.service, callback(d, "approve"))
 	if f.public.image != "" {
 		t.Fatal("removed image was sent")
@@ -291,11 +160,9 @@ func TestPhotoReplySurvivesRestartTextEditsAndApproval(t *testing.T) {
 			if f.bot.images[len(f.bot.images)-1] != "large-photo" || d.ImageFileID != "reviewed-photo-file" {
 				t.Fatal("new source was not shown and pinned")
 			}
-			if f.public.pageEdits != 0 {
-				t.Fatal("photo change republished the article")
-			}
+
 			handle(t, f.service, callback(old, "approve"))
-			f.public.calls(t, 1, 0)
+			f.public.calls(t, 0)
 			f.restart(t)
 			f.service.SetRewriter(&fakeRewriter{result: rewrittenInput()})
 			handle(t, f.service, instructionMessage(805, "Сократи пост", d.MessageID))
@@ -308,7 +175,7 @@ func TestPhotoReplySurvivesRestartTextEditsAndApproval(t *testing.T) {
 				t.Fatal("retry overwrote editor's photo")
 			}
 			handle(t, f.service, callback(d, "approve"))
-			f.public.calls(t, 1, 1)
+			f.public.calls(t, 1)
 			if f.public.image != "reviewed-photo-file" {
 				t.Fatal("approved post used a different photo")
 			}
@@ -322,7 +189,7 @@ func TestPhotoReplyMustMatchEditorPromptAndCaptionLimit(t *testing.T) {
 			f := fixture(t)
 			in := reviewInput()
 			if mode == "long_caption" {
-				in.Announcement = strings.Repeat("a", 1024)
+				in.Announcement = strings.Repeat("a", 1025)
 			}
 			d := f.submit(t, in)
 			handle(t, f.service, callback(d, "image"))
@@ -351,7 +218,7 @@ func TestPhotoReplyMustMatchEditorPromptAndCaptionLimit(t *testing.T) {
 			if got, err := f.store.GetEdit(t.Context(), reviewEditor); err != nil || got != edit {
 				t.Fatal("invalid input consumed edit prompt", got, err)
 			}
-			f.public.calls(t, 1, 0)
+			f.public.calls(t, 0)
 		})
 	}
 }

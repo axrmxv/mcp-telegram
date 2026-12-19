@@ -101,7 +101,7 @@ func (s *Service) rewrite(ctx context.Context, m *Message, edit Edit) error {
 	if err != nil {
 		return err
 	}
-	_ = s.bot.Edit(ctx, d.MessageID, "Версия заменена после правки. Используйте новые кнопки согласования.\n"+d.Request.Title)
+	_ = s.bot.Edit(ctx, d.MessageID, "Версия заменена после правки. Используйте новые кнопки согласования.\n"+d.Request.PublicationID)
 	return s.deliver(ctx, updated)
 }
 

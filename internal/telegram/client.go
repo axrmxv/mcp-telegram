@@ -8,9 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strings"
 	"time"
-	"unicode/utf16"
 
 	"mcp-telegram/internal/publication"
 )
@@ -32,49 +30,21 @@ func botHTTPClient(client *http.Client) *http.Client {
 }
 
 func (t *Client) Send(ctx context.Context, text string) (int64, error) {
-	return t.sendMessage(ctx, text, nil)
+	return t.SendAnnouncement(ctx, text, "")
 }
 
-// SendAnnouncement links the final caption produced by PreviewArticle.
-func (t *Client) SendAnnouncement(ctx context.Context, text, pageURL, image string) (int64, error) {
-	method, payload, err := announcementPayload(text, pageURL, image)
-	if err != nil {
-		return 0, err
-	}
+func (t *Client) SendAnnouncement(ctx context.Context, text, image string) (int64, error) {
+	method, payload := announcementPayload(text, image)
 	payload["chat_id"] = t.channel
 	return t.send(ctx, method, payload)
 }
 
-// Used for both the private preview and the approved channel post.
-func announcementPayload(text, pageURL, image string) (string, map[string]any, error) {
-	label := publication.ArticleLinkLabel
-	if !strings.HasSuffix(text, "\n\n"+label) || pageURL == "" {
-		return "", nil, &publication.SendFailure{Outcome: publication.PartFailed, Code: "invalid_telegram_announcement"}
-	}
-	entity := messageEntity{
-		Type:   "text_link",
-		Offset: utf16Length(strings.TrimSuffix(text, label)),
-		Length: utf16Length(label),
-		URL:    pageURL,
-	}
+// The private preview and the channel use the same plain text or photo caption.
+func announcementPayload(text, image string) (string, map[string]any) {
 	if image != "" {
-		return "sendPhoto", map[string]any{"photo": image, "caption": text, "caption_entities": []messageEntity{entity}}, nil
+		return "sendPhoto", map[string]any{"photo": image, "caption": text}
 	}
-	return "sendMessage", map[string]any{"text": text, "entities": []messageEntity{entity}, "link_preview_options": previewOptions{IsDisabled: true}}, nil
-}
-
-func utf16Length(text string) int {
-	var length int
-	for _, r := range text {
-		length += utf16.RuneLen(r)
-	}
-	return length
-}
-
-func (t *Client) sendMessage(ctx context.Context, text string, entities []messageEntity) (int64, error) {
-	return t.send(ctx, "sendMessage", sendMessageRequest{
-		ChatID: t.channel, Text: text, Entities: entities, LinkPreviewOptions: previewOptions{IsDisabled: true},
-	})
+	return "sendMessage", map[string]any{"text": text, "link_preview_options": previewOptions{IsDisabled: true}}
 }
 
 func (t *Client) send(ctx context.Context, method string, data any) (int64, error) {

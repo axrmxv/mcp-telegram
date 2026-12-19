@@ -2,9 +2,7 @@ package sqlitejournal
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -19,7 +17,7 @@ func (s *Store) migrateReviewPages(ctx context.Context) error {
 		if err := tx.QueryRowContext(ctx, "SELECT sql FROM sqlite_master WHERE type='table' AND name='articles'").Scan(&definition); err != nil {
 			return err
 		}
-		if !strings.Contains(definition, "stage = 'telegraph' AND ((") {
+		if !strings.Contains(definition, "format_version = 2 AND stage = 'telegram'") {
 			_, tail, start := strings.Cut(schema, "CREATE TABLE IF NOT EXISTS articles (")
 			body, _, end := strings.Cut(tail, ");")
 			if !start || !end {
@@ -39,10 +37,68 @@ func (s *Store) migrateReviewPages(ctx context.Context) error {
 		}
 		if !imageColumn {
 			_, err := tx.ExecContext(ctx, "ALTER TABLE reviews ADD COLUMN image_file_id TEXT NOT NULL DEFAULT ''")
+			if err != nil {
+				return err
+			}
+		}
+		return migrateLegacyDrafts(ctx, tx)
+	})
+}
+
+// A linked preview cannot authorize a different, unlinked post. Leave historical
+// receipts and uncertain writes untouched. A reconciled absence becomes eligible
+// on the next open. The original request stays immutable for conflict detection.
+func migrateLegacyDrafts(ctx context.Context, tx *sql.Tx) error {
+	const legacy = `SELECT r.id, r.payload FROM reviews r
+		LEFT JOIN articles a ON a.id=r.id
+		WHERE r.state IN ('pending','preparing','delivery_unknown','approved')
+		AND (a.id IS NULL OR (a.format_version=1 AND a.state IN ('pending','failed')))
+		AND json_type(r.payload,'$.article_text') IS NOT NULL`
+	rows, err := tx.QueryContext(ctx, legacy)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var drafts []publication.ArticleRequest
+	for rows.Next() {
+		var id, raw string
+		if err := rows.Scan(&id, &raw); err != nil {
 			return err
 		}
-		return nil
-	})
+		var in publication.ArticleRequest
+		if err := json.Unmarshal([]byte(raw), &in); err != nil {
+			return err
+		}
+		if in.PublicationID != id {
+			return errors.New("inconsistent legacy review ID")
+		}
+		drafts = append(drafts, in)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, in := range drafts {
+		id := in.PublicationID
+		payload, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "DELETE FROM review_edits WHERE review_id=?", id); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE reviews SET payload=?,state='pending',control_message_id=0,
+			token=lower(hex(randomblob(16))),revision=revision+1,finished=0 WHERE id=?`, string(payload), id); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE articles SET sha=?,format_version=?,
+			stage='telegram',state='pending',error='',revision=revision+1 WHERE id=?`, in.Hash(), publication.PostFormatVersion, id); err != nil {
+			return err
+		}
+		if err = event(ctx, tx, id, nil, "review_post_requires_approval"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ReopenReview invalidates the old controls and durably claims a private send.
@@ -78,8 +134,7 @@ func (s *Store) SaveReviewImage(ctx context.Context, id, token, fileID string) e
 	return nil
 }
 
-// Called in the same transaction that installs a new review revision. A page
-// update keeps its URL, but no new controls can be delivered until it succeeds.
+// Update the reservation and invalidate a changed photo in the same transaction as the edit.
 func reviseReviewArticle(ctx context.Context, tx *sql.Tx, in publication.ArticleRequest) error {
 	d, err := scanReview(tx.QueryRowContext(ctx, reviewQuery+" WHERE id=?", in.PublicationID))
 	if err != nil {
@@ -92,23 +147,14 @@ func reviseReviewArticle(ctx context.Context, tx *sql.Tx, in publication.Article
 	}
 	status, err := scanArticle(tx.QueryRowContext(ctx, articleStatusQuery, in.PublicationID))
 	if errors.Is(err, publication.Code("publication_not_found")) {
-		return nil // A review created by an older server has no page yet.
+		return nil // The review has no reservation yet.
 	}
 	if err != nil {
 		return err
 	}
 	if status.Stage != publication.AnnouncementStage || status.Status != publication.ArticlePending {
-		return publication.Code("review_page_not_ready")
+		return publication.Code("review_not_ready")
 	}
-	raw, err := json.Marshal(in.ArticleInput)
-	if err != nil {
-		return err
-	}
-	sum := sha256.Sum256(raw)
-	stage := publication.AnnouncementStage
-	if d.Request.Title != in.Title || d.Request.ArticleText != in.ArticleText {
-		stage = publication.PageStage
-	}
-	_, err = tx.ExecContext(ctx, "UPDATE articles SET sha=?,stage=?,revision=revision+1 WHERE id=?", hex.EncodeToString(sum[:]), stage, in.PublicationID)
+	_, err = tx.ExecContext(ctx, "UPDATE articles SET sha=?,revision=revision+1 WHERE id=?", in.Hash(), in.PublicationID)
 	return err
 }

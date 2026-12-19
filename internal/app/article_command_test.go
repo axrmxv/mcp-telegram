@@ -44,7 +44,7 @@ func TestOfflineStatusIncludesReviewWithoutPage(t *testing.T) {
 	}
 	in := publication.ArticleRequest{
 		PublicationID: "review:offline",
-		ArticleInput:  publication.ArticleInput{Title: "Title", ArticleText: "Private draft", Announcement: "Post"},
+		ArticleInput:  publication.ArticleInput{Announcement: "Post"},
 	}
 	_, _, err = store.CreateReview(ctx, in, cfg.ReviewerID, strings.Repeat("a", 32))
 	if closeErr := store.Close(); err != nil || closeErr != nil {
@@ -56,7 +56,7 @@ func TestOfflineStatusIncludesReviewWithoutPage(t *testing.T) {
 	}
 	var got publication.ArticleStatus
 	if err := json.Unmarshal(out.Bytes(), &got); err != nil || got.Status != publication.ArticleNeedsReview ||
-		got.NextAction != "open_draft_in_bot" || got.Stage != "review" || strings.Contains(out.String(), in.ArticleText) {
+		got.NextAction != "open_draft_in_bot" || got.Stage != "review" || strings.Contains(out.String(), in.Announcement) {
 		t.Fatal(got, err)
 	}
 }

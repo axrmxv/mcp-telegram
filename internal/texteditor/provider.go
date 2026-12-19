@@ -123,20 +123,18 @@ func NewProvider(client *http.Client, c Config) (approval.Rewriter, error) {
 	return adapter, nil
 }
 
-func articleSchema() map[string]any {
+func postSchema() map[string]any {
 	return map[string]any{
 		"type": "object", "additionalProperties": false,
-		"required": []string{"title", "article_text", "announcement"},
+		"required": []string{"announcement"},
 		"properties": map[string]any{
-			"title":        map[string]string{"type": "string"},
-			"article_text": map[string]string{"type": "string"},
 			"announcement": map[string]string{"type": "string"},
 		},
 	}
 }
 
 func (c *Client) payload(user string) map[string]any {
-	schema := articleSchema()
+	schema := postSchema()
 	switch c.provider {
 	case "compatible":
 		return map[string]any{

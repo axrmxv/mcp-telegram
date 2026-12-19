@@ -115,7 +115,7 @@ func TestStreamableHTTPContract(t *testing.T) {
 			if tool.Annotations.ReadOnlyHint || tool.Annotations.OpenWorldHint == nil || !*tool.Annotations.OpenWorldHint || tool.Meta["securitySchemes"] == nil {
 				t.Fatal("invalid article publishing metadata", w.Body.String())
 			}
-			if len(tool.InputSchema.Properties) != 7 || tool.InputSchema.Properties["publication_id"] == nil || tool.OutputSchema.Properties["message_id"] == nil {
+			if len(tool.InputSchema.Properties) != 5 || tool.InputSchema.Properties["publication_id"] == nil || tool.OutputSchema.Properties["message_id"] == nil {
 				t.Fatal("invalid article publishing schemas", w.Body.String())
 			}
 		}
@@ -123,7 +123,7 @@ func TestStreamableHTTPContract(t *testing.T) {
 			if !tool.Annotations.ReadOnlyHint || tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint || tool.Meta["securitySchemes"] == nil {
 				t.Fatal("invalid preview metadata", w.Body.String())
 			}
-			if len(tool.InputSchema.Properties) != 6 || len(tool.OutputSchema.Properties) != 6 || tool.OutputSchema.Properties["chat_id"] == nil {
+			if len(tool.InputSchema.Properties) != 4 || len(tool.OutputSchema.Properties) != 4 || tool.OutputSchema.Properties["chat_id"] == nil {
 				t.Fatal("invalid preview schemas", w.Body.String())
 			}
 		}
@@ -178,8 +178,6 @@ func TestPreviewPublicationOverMCP(t *testing.T) {
 	// No publisher, journal, or network client is available to this handler.
 	h := Handler(c, nil, nil, nil)
 	args := map[string]string{
-		"title":        "Как выбрать LLM",
-		"article_text": "Проверяем вызовы инструментов.\n\nСравниваем задержку.",
 		"announcement": "Тестируем AI-агента 🤖",
 	}
 	call := func(token string) *httptest.ResponseRecorder {
@@ -200,9 +198,8 @@ func TestPreviewPublicationOverMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]any{
-		"title": args["title"], "chat_id": c.Channel,
-		"paragraphs":   []any{"Проверяем вызовы инструментов.", "Сравниваем задержку."},
-		"announcement": args["announcement"] + "\n\nЧитать статью",
+		"chat_id":      c.Channel,
+		"announcement": args["announcement"],
 	}
 	if w.Code != http.StatusOK || !reflect.DeepEqual(envelope.Result.StructuredContent, want) {
 		t.Fatalf("unexpected preview: %d %s", w.Code, w.Body)
@@ -217,8 +214,8 @@ func TestPreviewPublicationOverMCP(t *testing.T) {
 		t.Fatal("caller-selected channel accepted", w.Body.String())
 	}
 	delete(args, "chat_id")
-	args["title"] = " "
-	if w := call(c.BearerToken); !strings.Contains(w.Body.String(), `"isError":true`) || !strings.Contains(w.Body.String(), "invalid_article_title") || strings.Contains(w.Body.String(), "Проверяем вызовы") {
+	args["announcement"] = " "
+	if w := call(c.BearerToken); !strings.Contains(w.Body.String(), `"isError":true`) || !strings.Contains(w.Body.String(), "invalid_announcement") || strings.Contains(w.Body.String(), "Проверяем вызовы") {
 		t.Fatal("invalid article preview", w.Body.String())
 	}
 }

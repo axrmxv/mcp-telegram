@@ -26,18 +26,16 @@ const (
 )
 
 var (
-	botTokenPattern       = regexp.MustCompile(`^[A-Za-z0-9:_-]{20,}$`)
-	telegraphTokenPattern = regexp.MustCompile(`^[!-~]+$`)
-	channelPattern        = regexp.MustCompile(`^-100[0-9]+$`)
-	scopePattern          = regexp.MustCompile(`^[A-Za-z0-9:_-]+$`)
-	bearerPattern         = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
-	keyEnvPattern         = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	sourcePattern         = regexp.MustCompile(`^(chat|channel):[1-9][0-9]{0,15}$`)
+	botTokenPattern = regexp.MustCompile(`^[A-Za-z0-9:_-]{20,}$`)
+	channelPattern  = regexp.MustCompile(`^-100[0-9]+$`)
+	scopePattern    = regexp.MustCompile(`^[A-Za-z0-9:_-]+$`)
+	bearerPattern   = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
+	keyEnvPattern   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	sourcePattern   = regexp.MustCompile(`^(chat|channel):[1-9][0-9]{0,15}$`)
 )
 
 type Config struct {
 	BotToken            string
-	TelegraphToken      string
 	Channel             string
 	Database            string
 	BaseURL             string
@@ -96,19 +94,18 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		return fallback
 	}
 	c := Config{
-		BotToken:       env("TELEGRAM_BOT_TOKEN", ""),
-		TelegraphToken: env("TELEGRAPH_ACCESS_TOKEN", ""),
-		Channel:        env("TELEGRAM_CHANNEL_ID", ""),
-		Database:       env("DATABASE_PATH", "data/publications.sqlite3"),
-		BaseURL:        strings.TrimSuffix(env("PUBLIC_BASE_URL", ""), "/"),
-		AuthMode:       AuthMode(env("AUTH_MODE", string(AuthOAuth))),
-		BearerToken:    env("MCP_BEARER_TOKEN", ""),
-		Issuer:         env("OAUTH_ISSUER", ""),
-		JWKSURL:        env("OAUTH_JWKS_URL", ""),
-		Subject:        env("OAUTH_ALLOWED_SUBJECT", ""),
-		Scope:          env("OAUTH_SCOPE", "digest:publish"),
-		OpenAIAPIKey:   env("OPENAI_API_KEY", ""),
-		OpenAIModel:    env("OPENAI_MODEL", "gpt-5-mini"),
+		BotToken:     env("TELEGRAM_BOT_TOKEN", ""),
+		Channel:      env("TELEGRAM_CHANNEL_ID", ""),
+		Database:     env("DATABASE_PATH", "data/publications.sqlite3"),
+		BaseURL:      strings.TrimSuffix(env("PUBLIC_BASE_URL", ""), "/"),
+		AuthMode:     AuthMode(env("AUTH_MODE", string(AuthOAuth))),
+		BearerToken:  env("MCP_BEARER_TOKEN", ""),
+		Issuer:       env("OAUTH_ISSUER", ""),
+		JWKSURL:      env("OAUTH_JWKS_URL", ""),
+		Subject:      env("OAUTH_ALLOWED_SUBJECT", ""),
+		Scope:        env("OAUTH_SCOPE", "digest:publish"),
+		OpenAIAPIKey: env("OPENAI_API_KEY", ""),
+		OpenAIModel:  env("OPENAI_MODEL", "gpt-5-mini"),
 	}
 	var err error
 	if raw := env("TELEGRAM_READER_SOURCES", ""); raw != "" {
@@ -170,12 +167,7 @@ func (c Config) Validate() error {
 	if c.ApprovalRequired && c.ReviewerID <= 0 {
 		return ErrInvalid
 	}
-	// The bot token becomes part of a URL path. Telegraph tokens are opaque
-	// form fields and remain optional for preview and digest-only deployments.
 	if !botTokenPattern.MatchString(c.BotToken) || strings.HasPrefix(c.BotToken, "REPLACE_WITH_") {
-		return ErrInvalid
-	}
-	if c.TelegraphToken != "" && (!telegraphTokenPattern.MatchString(c.TelegraphToken) || strings.HasPrefix(c.TelegraphToken, "REPLACE_WITH_")) {
 		return ErrInvalid
 	}
 	if !channelPattern.MatchString(c.Channel) || c.Database == "" {

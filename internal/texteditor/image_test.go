@@ -62,7 +62,7 @@ func TestProvidersNeverReceivePhotoURL(t *testing.T) {
 			in := inputDraft()
 			in.ImageURL = "https://example.com/image.jpg?signature=test-marker"
 			result := inputDraft()
-			result.Title = "Новый заголовок"
+			result.Announcement = "Новый пост"
 			client, err := NewProvider(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				body, err := io.ReadAll(r.Body)
 				if err != nil {
@@ -77,8 +77,8 @@ func TestProvidersNeverReceivePhotoURL(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := client.Rewrite(t.Context(), in, "Измени заголовок")
-			if err != nil || got.ImageURL != in.ImageURL || got.Title != result.Title {
+			got, err := client.Rewrite(t.Context(), in, "Измени пост")
+			if err != nil || got.ImageURL != in.ImageURL || got.Announcement != result.Announcement {
 				t.Fatal("rewrite lost photo or edited text", err)
 			}
 		})

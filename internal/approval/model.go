@@ -119,7 +119,7 @@ type Publisher interface {
 	ArticleStatus(context.Context, string) (publication.ArticleStatus, error)
 }
 type Bot interface {
-	SendPost(context.Context, string, string, string) (string, error)
+	SendPost(context.Context, string, string) (string, error)
 	Send(context.Context, string, [][]Button, bool) (int64, error)
 	Edit(context.Context, int64, string) error
 	EditMenu(context.Context, int64, string, [][]Button) error

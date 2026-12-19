@@ -60,16 +60,7 @@ func (s *Service) PublishArticle(ctx context.Context, in publication.ArticleRequ
 	}
 	// Only an editor-approved revision may deliver a channel post via MCP.
 	if d.State == "approved" {
-		// Finished controls automatic recovery only. An explicit retry is
-		// still allowed after a definite failure, or before the first claim.
-		current, err := s.publisher.ArticleStatus(ctx, in.PublicationID)
-		if err != nil && !errors.Is(err, publication.Code("publication_not_found")) {
-			return publication.ArticleStatus{}, err
-		}
-		if err == nil && current.Status != publication.ArticlePending && current.Status != publication.ArticleFailed {
-			return current, nil
-		}
-		return s.publish(ctx, d)
+		return s.publish(ctx, d, true)
 	}
 	return s.ArticleStatus(ctx, in.PublicationID)
 }
@@ -85,22 +76,22 @@ func (s *Service) ArticleStatus(ctx context.Context, id string) (publication.Art
 	if err != nil {
 		return publication.ArticleStatus{}, err
 	}
-	page, pageErr := s.publisher.ArticleStatus(ctx, id)
-	if pageErr != nil && !errors.Is(pageErr, publication.Code("publication_not_found")) {
-		return publication.ArticleStatus{}, pageErr
+	current, statusErr := s.publisher.ArticleStatus(ctx, id)
+	if statusErr != nil && !errors.Is(statusErr, publication.Code("publication_not_found")) {
+		return publication.ArticleStatus{}, statusErr
 	}
-	if pageErr == nil && d.State == "approved" {
-		return page, nil
+	if statusErr == nil && d.State == "approved" {
+		return current, nil
 	}
-	if pageErr == nil && page.Stage == publication.PageStage && d.State != "rejected" {
-		if page.Status == publication.ArticleFailed || page.Status == publication.ArticlePending {
-			page.NextAction = "open_draft_in_bot"
-		}
-		return page, nil
+	if statusErr == nil && (current.Status == publication.ArticleNeedsReview || current.Status == publication.ArticlePublishing) {
+		return current, nil
 	}
 	status := publication.ArticleStatus{PublicationID: id, Type: "article", Stage: "review", ChatID: s.channel, Status: "awaiting_approval", NextAction: "approve_or_edit_in_telegram"}
-	status.ArticlePath, status.ArticleURL = page.ArticlePath, page.ArticleURL
 	switch d.State {
+	case "pending":
+		if d.MessageID == 0 {
+			status.NextAction = "open_draft_in_bot"
+		}
 	case "preparing":
 		status.Status = "review_sending"
 		status.NextAction = "check_status"
@@ -128,25 +119,25 @@ func (s *Service) deliver(ctx context.Context, d Draft) error {
 	if err != nil {
 		return err
 	}
-	page, err := s.publisher.PrepareArticle(ctx, d.Request, d.Token)
-	if err != nil || page.Stage != publication.AnnouncementStage || page.Status != publication.ArticlePending {
+	current, err := s.publisher.PrepareArticle(ctx, d.Request, d.Token)
+	if err != nil || current.Stage != publication.AnnouncementStage || current.Status != publication.ArticlePending {
 		save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if saved := s.journal.DeliverReview(save, d.Request.PublicationID, d.Token, 0, true); saved != nil {
 			return saved
 		}
-		code := page.Error
+		code := current.Error
 		if err != nil {
 			code = publication.SafeError(err)
 		}
-		text := "Не удалось подготовить статью Telegraph: " + code + ". Пост в канал не отправлен. Откройте черновик через /pending для повтора."
-		if page.Status == publication.ArticleNeedsReview || page.Status == publication.ArticlePublishing {
-			text = "Результат подготовки статьи Telegraph требует проверки оператором. Пост в канал не отправлен. Повтор с новым ID может создать дубль."
+		text := "Не удалось подготовить пост: " + code + ". Пост в канал не отправлен. Откройте черновик через /pending для повтора."
+		if current.Status == publication.ArticleNeedsReview || current.Status == publication.ArticlePublishing {
+			text = "Результат предыдущей операции требует проверки оператором. Пост в канал не отправлен. Повтор с новым ID может создать дубль."
 		}
 		_, notifyErr := s.bot.Send(ctx, text, nil, false)
 		// The failure is now durable and the editor has an explicit retry path.
 		// Consume this callback even for configuration/quota errors: replaying it
-		// would repeatedly notify the editor and retry page preparation.
+		// would repeatedly notify the editor and retry preparation.
 		return notifyErr
 	}
 	var messageID int64
@@ -154,7 +145,7 @@ func (s *Service) deliver(ctx context.Context, d Draft) error {
 	if image != "" && d.ImageFileID != "" {
 		image = d.ImageFileID
 	}
-	fileID, err := s.bot.SendPost(ctx, preview.Announcement, page.ArticleURL, image)
+	fileID, err := s.bot.SendPost(ctx, preview.Announcement, image)
 	if err == nil && image != "" {
 		if fileID == "" {
 			err = publication.Code("invalid_review_response")
@@ -169,9 +160,9 @@ func (s *Service) deliver(ctx context.Context, d Draft) error {
 		if s.rewriter != nil {
 			buttons = append(buttons, []Button{{"Правки словами", "rewrite:" + d.Token}})
 		}
-		buttons = append(buttons, []Button{{"Изменить пост", "post:" + d.Token}, {"Изменить статью", "article:" + d.Token}}, []Button{{"Изменить заголовок", "title:" + d.Token}, {"Изменить картинку", "image:" + d.Token}})
+		buttons = append(buttons, []Button{{"Изменить пост", "post:" + d.Token}, {"Изменить картинку", "image:" + d.Token}})
 		buttons = append(buttons, []Button{{"☰ Меню", "menu:open"}})
-		messageID, err = s.bot.Send(ctx, fmt.Sprintf("%s\nКанал: %s\nВерсия %d. Опубликовать этот пост в канале? Статья уже доступна по ссылке в посте.", d.Request.Title, s.channel, d.Revision), buttons, false)
+		messageID, err = s.bot.Send(ctx, fmt.Sprintf("%s\nКанал: %s\nВерсия %d. Опубликовать этот пост в канале?", d.Request.PublicationID, s.channel, d.Revision), buttons, false)
 	}
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -187,8 +178,18 @@ func (s *Service) deliver(ctx context.Context, d Draft) error {
 	return saved
 }
 
-func (s *Service) publish(ctx context.Context, d Draft) (publication.ArticleStatus, error) {
-	result, err := s.publisher.PublishArticle(ctx, d.Request)
+func (s *Service) publish(ctx context.Context, d Draft, explicitRetry bool) (publication.ArticleStatus, error) {
+	// Recovery can finish a saved receipt (including legacy formats) without
+	// issuing another send. Explicit retries must leave prior confirmations alone.
+	result, err := s.publisher.ArticleStatus(ctx, d.Request.PublicationID)
+	if err != nil && !errors.Is(err, publication.Code("publication_not_found")) {
+		return publication.ArticleStatus{}, err
+	}
+	if err != nil || result.Status == publication.ArticlePending || result.Status == publication.ArticleFailed {
+		result, err = s.publisher.PublishArticle(ctx, d.Request)
+	} else if explicitRetry {
+		return result, nil
+	}
 	if err != nil {
 		// Cancellation is not proof of failure. The publisher may have already
 		// recorded the receipt. Leave the decision available for recovery.
@@ -198,7 +199,7 @@ func (s *Service) publish(ctx context.Context, d Draft) (publication.ArticleStat
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		saved := s.journal.FinishReview(saveCtx, d.Request.PublicationID)
-		_ = s.bot.Edit(saveCtx, d.MessageID, "Публикация остановлена: "+publication.SafeError(err)+".\n"+d.Request.Title+"\nПроверьте статус перед повтором с тем же ID.")
+		_ = s.bot.Edit(saveCtx, d.MessageID, "Публикация остановлена: "+publication.SafeError(err)+".\n"+d.Request.PublicationID+"\nПроверьте статус перед повтором с тем же ID.")
 		return result, errors.Join(err, saved)
 	}
 	if result.Status == publication.ArticlePublishing || result.Status == publication.ArticlePending {
@@ -207,10 +208,7 @@ func (s *Service) publish(ctx context.Context, d Draft) (publication.ArticleStat
 	if err = s.journal.FinishReview(ctx, d.Request.PublicationID); err != nil {
 		return result, err
 	}
-	text := "Статус публикации: " + string(result.Status) + "\n" + d.Request.Title
-	if result.ArticleURL != "" {
-		text += "\n" + result.ArticleURL
-	}
+	text := "Статус публикации: " + string(result.Status) + "\n" + d.Request.PublicationID
 	if result.MessageID > 0 {
 		text += fmt.Sprintf("\nСообщение в канале: %d", result.MessageID)
 	}
@@ -293,7 +291,7 @@ func (s *Service) callback(ctx context.Context, c *Callback) error {
 		if next.State == "approved" {
 			_ = s.bot.Answer(ctx, c.ID, "Согласовано. Проверяю публикацию.")
 			if changed || !next.Finished {
-				_, e = s.publish(ctx, next)
+				_, e = s.publish(ctx, next, false)
 				if e != nil {
 					current, readErr := s.journal.Review(ctx, next.Request.PublicationID)
 					if readErr == nil && current.Finished {
@@ -306,8 +304,8 @@ func (s *Service) callback(ctx context.Context, c *Callback) error {
 			return nil
 		}
 		_ = s.bot.Answer(ctx, c.ID, "Отклонено")
-		_ = s.bot.Edit(ctx, next.MessageID, "Отклонено. Пост в канал не отправлен. Статья остаётся доступной в Telegraph.\n"+next.Request.Title)
-	case "rewrite", "post", "article", "title", "image":
+		_ = s.bot.Edit(ctx, next.MessageID, "Отклонено. Пост в канал не отправлен.\n"+next.Request.PublicationID)
+	case "rewrite", "post", "image":
 		if d.State != "pending" {
 			_ = s.bot.Answer(ctx, c.ID, "Правки доступны только до согласования.")
 			return nil
@@ -429,17 +427,13 @@ func (s *Service) message(ctx context.Context, m *Message) error {
 		}
 	case "post":
 		input.Announcement = text
-	case "article":
-		input.ArticleText = text
-	case "title":
-		input.Title = text
 	default:
 		return publication.Code("invalid_edit_field")
 	}
 	if _, err = publication.PreviewArticle(input.ArticleInput); err != nil {
 		message := "Изменение не принято: " + publication.SafeError(err) + ".\n\nИсправьте ответ и отправьте его снова.\n/cancel — отмена."
 		if errors.Is(err, publication.Code("photo_caption_too_long")) {
-			message = "Пост слишком длинный для картинки.\n\nСократите его до 1024 символов вместе со ссылкой «Читать статью».\n\n1. Отмените текущую правку: /cancel.\n2. Нажмите «Изменить пост» и сократите текст.\n3. Снова нажмите «Изменить картинку» и отправьте фото.\n\nЧерновик пока не изменён."
+			message = "Пост слишком длинный для картинки.\n\nСократите его до 1024 символов.\n\n1. Отмените текущую правку: /cancel.\n2. Нажмите «Изменить пост» и сократите текст.\n3. Снова нажмите «Изменить картинку» и отправьте фото.\n\nЧерновик пока не изменён."
 		} else if errors.Is(err, publication.Code("invalid_image_url")) {
 			message = "Не удалось принять ссылку. Нужна публичная HTTPS-ссылка на картинку.\n\nМожно просто отправить фотографию ответом на запрос бота.\n\n/cancel — отмена."
 		}
@@ -455,7 +449,7 @@ func (s *Service) message(ctx context.Context, m *Message) error {
 	if err != nil {
 		return err
 	}
-	_ = s.bot.Edit(ctx, d.MessageID, "Версия изменена. Используйте новые кнопки согласования.\n"+d.Request.Title)
+	_ = s.bot.Edit(ctx, d.MessageID, "Версия изменена. Используйте новые кнопки согласования.\n"+d.Request.PublicationID)
 	return s.deliver(ctx, updated)
 }
 
@@ -485,7 +479,7 @@ func (s *Service) Run(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			if _, e := s.publish(work, d); e != nil {
+			if _, e := s.publish(work, d, false); e != nil {
 				log.Print("approval_recovery_failed")
 			}
 		}

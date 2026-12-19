@@ -10,7 +10,8 @@ import (
 	"unicode"
 )
 
-const ArticleLinkLabel = articleLinkLabel
+// Version 1 receipts may include a legacy page. Version 2 sends only the Telegram post.
+const PostFormatVersion = 2
 
 type ArticleRequest struct {
 	PublicationID string `json:"publication_id"`
@@ -77,25 +78,19 @@ type ArticleJournal interface {
 	FinishArticleStage(context.Context, string, ArticleStage, ArticleOutcome) error
 }
 
-type PageCreator interface {
-	CreatePage(ctx context.Context, title string, content []byte) (path, url string, err error)
-	EditPage(ctx context.Context, path, title string, content []byte) (string, string, error)
-}
-
 type AnnouncementSender interface {
-	SendAnnouncement(ctx context.Context, text, url, image string) (int64, error)
+	SendAnnouncement(ctx context.Context, text, image string) (int64, error)
 }
 
 type ArticlePublisher struct {
 	journal     ArticleJournal
-	pages       PageCreator
 	sender      AnnouncementSender
 	channel     string
 	hourlyLimit int
 }
 
-func NewArticlePublisher(j ArticleJournal, pages PageCreator, sender AnnouncementSender, channel string, hourlyLimit int) *ArticlePublisher {
-	return &ArticlePublisher{journal: j, pages: pages, sender: sender, channel: channel, hourlyLimit: hourlyLimit}
+func NewArticlePublisher(j ArticleJournal, sender AnnouncementSender, channel string, hourlyLimit int) *ArticlePublisher {
+	return &ArticlePublisher{journal: j, sender: sender, channel: channel, hourlyLimit: hourlyLimit}
 }
 
 func (p *ArticlePublisher) ArticleStatus(ctx context.Context, id string) (ArticleStatus, error) {
@@ -105,22 +100,22 @@ func (p *ArticlePublisher) ArticleStatus(ctx context.Context, id string) (Articl
 	return p.journal.ArticleStatus(ctx, id)
 }
 
-// PublishArticle uses a durable claim for each external write. A losing caller
-// reads status once, and never issues the competing request itself.
-func (p *ArticlePublisher) PublishArticle(ctx context.Context, in ArticleRequest) (ArticleStatus, error) {
-	return p.deliverArticle(ctx, in, "")
-}
-
-// PrepareArticle creates or updates only the Telegraph page of the saved review.
-// The journal verifies its current token and payload; this cannot send to a channel.
+// PrepareArticle reserves the review's ID and quota without contacting any external service.
 func (p *ArticlePublisher) PrepareArticle(ctx context.Context, in ArticleRequest, token string) (ArticleStatus, error) {
 	if token == "" {
 		return ArticleStatus{}, Code("invalid_review")
 	}
-	return p.deliverArticle(ctx, in, token)
+	return p.journal.ReserveReviewArticle(ctx, in.PublicationID, token, p.channel, in.Hash(), PostFormatVersion, p.hourlyLimit)
 }
 
-func (p *ArticlePublisher) deliverArticle(ctx context.Context, in ArticleRequest, token string) (ArticleStatus, error) {
+// Hash covers the original field values before newline normalization.
+func (in ArticleInput) Hash() string {
+	raw, _ := json.Marshal(in) // ArticleInput contains only strings.
+	hash := sha256.Sum256(raw)
+	return hex.EncodeToString(hash[:])
+}
+
+func (p *ArticlePublisher) PublishArticle(ctx context.Context, in ArticleRequest) (ArticleStatus, error) {
 	if !ValidID(in.PublicationID) {
 		return ArticleStatus{}, Code("invalid_publication_id")
 	}
@@ -128,100 +123,39 @@ func (p *ArticlePublisher) deliverArticle(ctx context.Context, in ArticleRequest
 	if err != nil {
 		return ArticleStatus{}, err
 	}
-	if p.pages == nil || (token == "" && p.sender == nil) {
+	if p.sender == nil {
 		return ArticleStatus{}, Code("article_publishing_not_configured")
 	}
-	content, err := preview.TelegraphContent()
+	status, err := p.journal.ReserveArticle(ctx, in.PublicationID, p.channel, in.Hash(), PostFormatVersion, p.hourlyLimit)
+	if err != nil || status.Stage != AnnouncementStage || (status.Status != ArticlePending && status.Status != ArticleFailed) {
+		return status, err
+	}
+	claimed, err := p.journal.ClaimArticleStage(ctx, status)
 	if err != nil {
 		return ArticleStatus{}, err
 	}
-	// Omitting an empty image preserves the identity of pre-image journal entries.
-	raw, err := json.Marshal(in.ArticleInput)
-	if err != nil {
-		return ArticleStatus{}, err
+	if !claimed {
+		return p.ArticleStatus(ctx, in.PublicationID)
 	}
-	hash := sha256.Sum256(raw)
-	const formatVersion = 1
-	var status ArticleStatus
-	if token == "" {
-		status, err = p.journal.ReserveArticle(ctx, in.PublicationID, p.channel, hex.EncodeToString(hash[:]), formatVersion, p.hourlyLimit)
-	} else {
-		status, err = p.journal.ReserveReviewArticle(ctx, in.PublicationID, token, p.channel, hex.EncodeToString(hash[:]), formatVersion, p.hourlyLimit)
-	}
-	if err != nil {
-		return ArticleStatus{}, err
-	}
-	for status.Status == ArticlePending || status.Status == ArticleFailed {
-		if token != "" && status.Stage != PageStage {
-			return status, nil
-		}
-		if err := ctx.Err(); err != nil {
-			return ArticleStatus{}, err
-		}
-		claimed, err := p.journal.ClaimArticleStage(ctx, status)
-		if err != nil {
-			return ArticleStatus{}, err
-		}
-		if !claimed {
-			return p.ArticleStatus(ctx, in.PublicationID)
-		}
-		outcome := p.callStage(ctx, status, preview, content)
-		// Even if the caller disconnects after the external write, record the
-		// outcome. A failed durable acknowledgement leaves the claim for recovery.
-		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), journalTimeout)
-		err = p.journal.FinishArticleStage(saveCtx, in.PublicationID, status.Stage, outcome)
-		cancel()
-		if err != nil {
-			return ArticleStatus{}, err
-		}
-		status, err = p.ArticleStatus(ctx, in.PublicationID)
-		if err != nil {
-			return ArticleStatus{}, err
-		}
-		// Only creation of a page may advance directly to another external write.
-		if outcome.State != ArticlePublished || status.Status != ArticlePending || status.Stage != AnnouncementStage {
-			return status, nil
-		}
-	}
-	return status, nil
-}
 
-func (p *ArticlePublisher) callStage(ctx context.Context, status ArticleStatus, preview ArticlePreview, content []byte) ArticleOutcome {
-	switch status.Stage {
-	case PageStage:
-		var path, pageURL string
-		var err error
-		if status.ArticlePath == "" {
-			path, pageURL, err = p.pages.CreatePage(ctx, preview.Title, content)
-		} else {
-			path, pageURL, err = p.pages.EditPage(ctx, status.ArticlePath, preview.Title, content)
-		}
-		if err != nil {
-			return articleFailure(err)
-		}
-		if !ValidArticlePage(path, pageURL) || (status.ArticlePath != "" && path != status.ArticlePath) {
-			return ArticleOutcome{State: ArticleNeedsReview, Error: "invalid_page_receipt"}
-		}
-		return ArticleOutcome{State: ArticlePublished, Path: path, URL: pageURL}
-	case AnnouncementStage:
-		if !ValidArticlePage(status.ArticlePath, status.ArticleURL) {
-			return ArticleOutcome{State: ArticleNeedsReview, Error: "invalid_saved_page"}
-		}
-		photo := preview.PhotoSource()
-		if photo != "" && status.ImageFileID != "" {
-			photo = status.ImageFileID
-		}
-		id, err := p.sender.SendAnnouncement(ctx, preview.Announcement, status.ArticleURL, photo)
-		if err != nil {
-			return articleFailure(err)
-		}
-		if id <= 0 {
-			return ArticleOutcome{State: ArticleNeedsReview, Error: "invalid_message_receipt"}
-		}
-		return ArticleOutcome{State: ArticlePublished, MessageID: id}
-	default:
-		return ArticleOutcome{State: ArticleNeedsReview, Error: "invalid_article_stage"}
+	photo := preview.PhotoSource()
+	if photo != "" && status.ImageFileID != "" {
+		photo = status.ImageFileID
 	}
+	id, err := p.sender.SendAnnouncement(ctx, preview.Announcement, photo)
+	outcome := ArticleOutcome{State: ArticlePublished, MessageID: id}
+	if err != nil {
+		outcome = articleFailure(err)
+	} else if id <= 0 {
+		outcome = ArticleOutcome{State: ArticleNeedsReview, Error: "invalid_message_receipt"}
+	}
+	// Persist the receipt even if the client disconnected during the send.
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), journalTimeout)
+	defer cancel()
+	if err = p.journal.FinishArticleStage(save, in.PublicationID, AnnouncementStage, outcome); err != nil {
+		return ArticleStatus{}, err
+	}
+	return p.ArticleStatus(ctx, in.PublicationID)
 }
 
 func articleFailure(err error) ArticleOutcome {
@@ -233,8 +167,7 @@ func articleFailure(err error) ArticleOutcome {
 	return ArticleOutcome{State: state, Error: failure.Code}
 }
 
-// ValidArticlePage checks that the receipt links to the exact Telegraph page
-// named by path. Both the adapter and offline reconciliation use this rule.
+// ValidArticlePage validates old receipts for offline reconciliation only.
 func ValidArticlePage(path, rawURL string) bool {
 	segment, err := url.PathUnescape(path)
 	if err != nil || segment == "" || segment == "." || segment == ".." || strings.ContainsAny(segment, "/\\?#%") ||

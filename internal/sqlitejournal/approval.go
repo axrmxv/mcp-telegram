@@ -2,9 +2,7 @@ package sqlitejournal
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"mcp-telegram/internal/approval"
@@ -37,12 +35,7 @@ func requireReview(ctx context.Context, tx *sql.Tx, id, hash, token string) erro
 	if token == "" && in.HasImage() && imageFileID == "" {
 		return publication.Code("review_image_not_saved")
 	}
-	input, err := json.Marshal(in.ArticleInput)
-	if err != nil {
-		return err
-	}
-	sum := sha256.Sum256(input)
-	if hex.EncodeToString(sum[:]) != hash {
+	if in.Hash() != hash {
 		return publication.Code("publication_conflict")
 	}
 	return nil
@@ -88,7 +81,13 @@ func (s *Store) CreateReview(ctx context.Context, in publication.ArticleRequest,
 	err = s.transaction(ctx, func(tx *sql.Tx) error {
 		existing, e := scanReview(tx.QueryRowContext(ctx, reviewQuery+" WHERE id=?", in.PublicationID))
 		if e == nil {
-			if existing.Original != string(payload) || existing.Editor != editor {
+			// Keep the full original JSON for audit. Retries compare every field
+			// in the post contract, including the original photo source.
+			var original publication.ArticleRequest
+			if err := json.Unmarshal([]byte(existing.Original), &original); err != nil {
+				return err
+			}
+			if original != in || existing.Editor != editor {
 				return publication.Code("publication_conflict")
 			}
 			d = existing
@@ -107,9 +106,7 @@ func (s *Store) CreateReview(ctx context.Context, in publication.ArticleRequest,
 		var hash, state string
 		e = tx.QueryRowContext(ctx, "SELECT sha,state FROM articles WHERE id=?", in.PublicationID).Scan(&hash, &state)
 		if e == nil {
-			raw, _ := json.Marshal(in.ArticleInput)
-			sum := sha256.Sum256(raw)
-			if hash != hex.EncodeToString(sum[:]) {
+			if hash != in.Hash() {
 				return publication.Code("publication_conflict")
 			}
 			if state != "published" {

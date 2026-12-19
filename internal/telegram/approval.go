@@ -86,11 +86,8 @@ func (b *ReviewBot) Send(ctx context.Context, text string, buttons [][]approval.
 	return message.ID, err
 }
 
-func (b *ReviewBot) SendPost(ctx context.Context, text, pageURL, image string) (string, error) {
-	method, payload, err := announcementPayload(text, pageURL, image)
-	if err != nil {
-		return "", err
-	}
+func (b *ReviewBot) SendPost(ctx context.Context, text, image string) (string, error) {
+	method, payload := announcementPayload(text, image)
 	payload["chat_id"] = b.editor
 	payload["reply_markup"] = map[string]bool{"remove_keyboard": true}
 	message, err := b.send(ctx, method, payload)

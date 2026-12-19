@@ -16,7 +16,6 @@ import (
 
 const reviewEditor int64 = 73123456
 const reviewChannel = "-100123456"
-const reviewPageURL = "https://telegra.ph/Reviewed-11-29"
 
 type privateMessage struct {
 	id         int64
@@ -36,10 +35,7 @@ type privateBot struct {
 	images   []string
 }
 
-func (b *privateBot) SendPost(ctx context.Context, text, pageURL, image string) (string, error) {
-	if pageURL != reviewPageURL {
-		return "", errors.New("unexpected review link")
-	}
+func (b *privateBot) SendPost(ctx context.Context, text, image string) (string, error) {
 	_, err := b.Send(ctx, text, nil, false)
 	if err != nil {
 		return "", err
@@ -107,38 +103,13 @@ func (b *privateBot) ReadTextFile(context.Context, approval.Document) (string, e
 func (b *privateBot) sent() int { b.mu.Lock(); defer b.mu.Unlock(); return len(b.messages) }
 
 type publicDelivery struct {
-	mu                   sync.Mutex
-	pages, posts         int
-	title, content, post string
-	pageError            error
-	postError            error
-	pageEdits            int
-	image                string
+	mu          sync.Mutex
+	posts       int
+	post, image string
+	postError   error
 }
 
-func (p *publicDelivery) EditPage(_ context.Context, path, title string, content []byte) (string, string, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.pageEdits++
-	p.title, p.content = title, string(content)
-	if p.pageError != nil {
-		return "", "", p.pageError
-	}
-	return path, reviewPageURL, nil
-}
-
-func (p *publicDelivery) CreatePage(_ context.Context, title string, content []byte) (string, string, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.pages++
-	p.title = title
-	p.content = string(content)
-	if p.pageError != nil {
-		return "", "", p.pageError
-	}
-	return "Reviewed-11-29", reviewPageURL, nil
-}
-func (p *publicDelivery) SendAnnouncement(_ context.Context, text, url, image string) (int64, error) {
+func (p *publicDelivery) SendAnnouncement(_ context.Context, text, image string) (int64, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.posts++
@@ -147,17 +118,14 @@ func (p *publicDelivery) SendAnnouncement(_ context.Context, text, url, image st
 	if p.postError != nil {
 		return 0, p.postError
 	}
-	if url != reviewPageURL {
-		return 0, errors.New("unexpected page URL")
-	}
 	return 901, nil
 }
-func (p *publicDelivery) calls(t *testing.T, pages, posts int) {
+func (p *publicDelivery) calls(t *testing.T, posts int) {
 	t.Helper()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.pages != pages || p.posts != posts {
-		t.Fatalf("public calls = %d/%d, want %d/%d", p.pages, p.posts, pages, posts)
+	if p.posts != posts {
+		t.Fatalf("public calls = %d, want %d", p.posts, posts)
 	}
 }
 func (p *publicDelivery) exact(t *testing.T, in publication.ArticleInput) {
@@ -166,13 +134,9 @@ func (p *publicDelivery) exact(t *testing.T, in publication.ArticleInput) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	content, err := preview.TelegraphContent()
-	if err != nil {
-		t.Fatal(err)
-	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.title != in.Title || p.content != string(content) || p.post != preview.Announcement {
+	if p.post != preview.Announcement {
 		t.Fatal("published content differs from the editor-approved revision")
 	}
 }
@@ -206,7 +170,7 @@ func (f *reviewFixture) open(t *testing.T) {
 	if err = f.store.Recover(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	f.service = approval.New(f.store, publication.NewArticlePublisher(f.store, f.public, f.public, reviewChannel, 100), f.bot, reviewEditor, reviewChannel)
+	f.service = approval.New(f.store, publication.NewArticlePublisher(f.store, f.public, reviewChannel, 100), f.bot, reviewEditor, reviewChannel)
 }
 func (f *reviewFixture) restart(t *testing.T) {
 	t.Helper()
@@ -217,7 +181,7 @@ func (f *reviewFixture) restart(t *testing.T) {
 	f.open(t)
 }
 func reviewInput() publication.ArticleRequest {
-	return publication.ArticleRequest{PublicationID: "approval:test:01", ArticleInput: publication.ArticleInput{Title: "Статья редактора", ArticleText: "Первый абзац.\n\nВторой абзац.", Announcement: "Самостоятельный пост 🤖"}}
+	return publication.ArticleRequest{PublicationID: "approval:test:01", ArticleInput: publication.ArticleInput{Announcement: "Самостоятельный пост 🤖"}}
 }
 func (f *reviewFixture) draft(t *testing.T, id string) approval.Draft {
 	t.Helper()
@@ -233,8 +197,8 @@ func (f *reviewFixture) submit(t *testing.T, in publication.ArticleRequest) appr
 	if err != nil || result.Status != "awaiting_approval" || result.Stage != "review" {
 		t.Fatalf("submit = %+v, %v", result, err)
 	}
-	if result.ArticleURL != reviewPageURL {
-		t.Fatal("review is missing its public article link", result)
+	if result.ArticleURL != "" {
+		t.Fatal("review contains a public article link", result)
 	}
 	return f.draft(t, in.PublicationID)
 }
@@ -259,7 +223,7 @@ func TestOnlyAssignedEditorCanApproveCurrentReview(t *testing.T) {
 		t.Fatalf("draft = %+v", d)
 	}
 	if page, err := f.store.ArticleStatus(t.Context(), in.PublicationID); err != nil || page.Stage != publication.AnnouncementStage || page.Status != publication.ArticlePending {
-		t.Fatal("submission did not persist its Telegraph page", page, err)
+		t.Fatal("submission did not reserve the Telegram post", page, err)
 	}
 	for _, tc := range []struct {
 		name  string
@@ -277,23 +241,23 @@ func TestOnlyAssignedEditorCanApproveCurrentReview(t *testing.T) {
 			u := callback(d, "approve")
 			tc.alter(u.Callback)
 			handle(t, f.service, u)
-			f.public.calls(t, 1, 0)
+			f.public.calls(t, 0)
 			if got := f.draft(t, in.PublicationID); got.State != "pending" {
 				t.Fatal("unauthorized callback changed review state")
 			}
 		})
 	}
 	handle(t, f.service, callback(d, "approve"))
-	f.public.calls(t, 1, 1)
+	f.public.calls(t, 1)
 	f.public.exact(t, in.ArticleInput)
 	for _, action := range []string{"approve", "approve", "reject"} {
 		handle(t, f.service, callback(d, action))
 	}
 	result, err := f.service.PublishArticle(t.Context(), in)
-	if err != nil || result.Status != publication.ArticlePublished || result.MessageID != 901 || result.ArticleURL != reviewPageURL {
+	if err != nil || result.Status != publication.ArticlePublished || result.MessageID != 901 || result.ArticleURL != "" {
 		t.Fatalf("repeat = %+v, %v", result, err)
 	}
-	f.public.calls(t, 1, 1)
+	f.public.calls(t, 1)
 	changed := in
 	changed.Announcement += " changed"
 	if _, err = f.service.PublishArticle(t.Context(), changed); !errors.Is(err, publication.Code("publication_conflict")) {
@@ -302,7 +266,7 @@ func TestOnlyAssignedEditorCanApproveCurrentReview(t *testing.T) {
 }
 
 func TestEditorChangesRequireNewApprovalAndPreserveExactContent(t *testing.T) {
-	for _, field := range []string{"post", "article", "title", "article-file"} {
+	for _, field := range []string{"post", "post-file"} {
 		t.Run(field, func(t *testing.T) {
 			f := fixture(t)
 			in := reviewInput()
@@ -314,9 +278,6 @@ func TestEditorChangesRequireNewApprovalAndPreserveExactContent(t *testing.T) {
 				t.Fatal("missing edit session", edit, err)
 			}
 			text := "Исправленный текст 🤖 https://example.com/source\r\nВторая строка."
-			if field == "title" {
-				text = "Утверждённый заголовок 🤖"
-			}
 			wrong := editorMessage(text, edit.PromptID+1)
 			handle(t, f.service, wrong)
 			foreign := editorMessage(text, edit.PromptID)
@@ -326,10 +287,10 @@ func TestEditorChangesRequireNewApprovalAndPreserveExactContent(t *testing.T) {
 				t.Fatal("unrelated reply altered draft")
 			}
 			reply := editorMessage(text, edit.PromptID)
-			if field == "article-file" {
+			if field == "post-file" {
 				f.bot.fileText = text
 				reply.Message.Text = ""
-				reply.Message.Document = &approval.Document{FileID: "local-test-file", Name: "article.txt", Size: int64(len(text))}
+				reply.Message.Document = &approval.Document{FileID: "local-test-file", Name: "post.txt", Size: int64(len(text))}
 			}
 			handle(t, f.service, reply)
 			updated := f.draft(t, in.PublicationID)
@@ -337,14 +298,7 @@ func TestEditorChangesRequireNewApprovalAndPreserveExactContent(t *testing.T) {
 				t.Fatal("edit did not establish a new review revision")
 			}
 			expected := in
-			switch action {
-			case "post":
-				expected.Announcement = text
-			case "article":
-				expected.ArticleText = text
-			case "title":
-				expected.Title = text
-			}
+			expected.Announcement = text
 			if updated.Request != expected {
 				t.Fatalf("edit changed unexpected fields: %+v", updated.Request)
 			}
@@ -352,19 +306,19 @@ func TestEditorChangesRequireNewApprovalAndPreserveExactContent(t *testing.T) {
 				t.Fatal("edit session was not cleared", err)
 			}
 			handle(t, f.service, callback(old, "approve"))
-			f.public.calls(t, 1, 0)
+			f.public.calls(t, 0)
 			before := f.bot.sent()
 			f.submit(t, in)
 			if got := f.draft(t, in.PublicationID); got.Request != expected || got.Token != updated.Token || f.bot.sent() != before {
 				t.Fatal("original MCP retry overwrote the editor revision or resent it")
 			}
 			handle(t, f.service, callback(updated, "approve"))
-			f.public.calls(t, 1, 1)
+			f.public.calls(t, 1)
 			f.public.exact(t, expected.ArticleInput)
 			if result, err := f.service.PublishArticle(t.Context(), in); err != nil || result.Status != publication.ArticlePublished {
 				t.Fatal("original MCP retry after editor approval did not preserve approved content", result, err)
 			}
-			f.public.calls(t, 1, 1)
+			f.public.calls(t, 1)
 		})
 	}
 }
@@ -389,7 +343,7 @@ func TestRejectAndCancelCannotPublish(t *testing.T) {
 	if err != nil || result.Status != "rejected" {
 		t.Fatalf("rejected retry = %+v, %v", result, err)
 	}
-	f.public.calls(t, 1, 0)
+	f.public.calls(t, 0)
 }
 
 func TestUncertainPrivateDeliveryRequiresExplicitReopen(t *testing.T) {
@@ -409,7 +363,7 @@ func TestUncertainPrivateDeliveryRequiresExplicitReopen(t *testing.T) {
 	if _, err = f.service.PublishArticle(t.Context(), in); err != nil || f.bot.sent() != before {
 		t.Fatal("uncertain delivery automatically resent", err)
 	}
-	f.public.calls(t, 1, 0)
+	f.public.calls(t, 0)
 	f.bot.failAt = 0
 	u := callback(d, "show")
 	u.Callback.Message.ID = 999
@@ -419,7 +373,7 @@ func TestUncertainPrivateDeliveryRequiresExplicitReopen(t *testing.T) {
 		t.Fatal("explicit reopen did not deliver actionable review")
 	}
 	handle(t, f.service, callback(d, "approve"))
-	f.public.calls(t, 1, 1)
+	f.public.calls(t, 1)
 }
 
 func TestPendingEditSurvivesRestart(t *testing.T) {
@@ -447,9 +401,9 @@ func TestPendingEditSurvivesRestart(t *testing.T) {
 		t.Fatal("saved edit session was not resumed")
 	}
 	handle(t, f.service, callback(d, "approve"))
-	f.public.calls(t, 1, 0)
+	f.public.calls(t, 0)
 	handle(t, f.service, callback(updated, "approve"))
-	f.public.calls(t, 1, 1)
+	f.public.calls(t, 1)
 }
 
 func TestApprovedBeforeCrashPublishesExactlyOnceAfterRestart(t *testing.T) {
@@ -459,7 +413,7 @@ func TestApprovedBeforeCrashPublishesExactlyOnceAfterRestart(t *testing.T) {
 	if _, changed, err := f.store.DecideReview(t.Context(), d.Token, reviewEditor, d.MessageID, true); err != nil || !changed {
 		t.Fatal(changed, err)
 	}
-	f.public.calls(t, 1, 0)
+	f.public.calls(t, 0)
 	f.restart(t)
 	run := func() {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -468,7 +422,7 @@ func TestApprovedBeforeCrashPublishesExactlyOnceAfterRestart(t *testing.T) {
 		f.service.Run(ctx)
 	}
 	run()
-	f.public.calls(t, 1, 1)
+	f.public.calls(t, 1)
 	result, err := f.service.ArticleStatus(t.Context(), in.PublicationID)
 	if err != nil || result.Status != publication.ArticlePublished {
 		t.Fatal(result, err)
@@ -482,7 +436,7 @@ func TestApprovedBeforeCrashPublishesExactlyOnceAfterRestart(t *testing.T) {
 	if _, err = f.service.PublishArticle(t.Context(), in); err != nil {
 		t.Fatal(err)
 	}
-	f.public.calls(t, 1, 1)
+	f.public.calls(t, 1)
 }
 
 func TestPublishedRetryDoesNotEditPrivateConfirmation(t *testing.T) {
@@ -492,7 +446,7 @@ func TestPublishedRetryDoesNotEditPrivateConfirmation(t *testing.T) {
 	handle(t, f.service, callback(d, "approve"))
 	delete(f.bot.edits, d.MessageID)
 	// Published receipts remain readable even when the adapter is unavailable.
-	f.service = approval.New(f.store, publication.NewArticlePublisher(f.store, nil, nil, reviewChannel, 100), f.bot, reviewEditor, reviewChannel)
+	f.service = approval.New(f.store, publication.NewArticlePublisher(f.store, nil, reviewChannel, 100), f.bot, reviewEditor, reviewChannel)
 	got, err := f.service.PublishArticle(t.Context(), in)
 	if err != nil || got.Status != publication.ArticlePublished || got.MessageID != 901 {
 		t.Fatal(got, err)
@@ -500,7 +454,7 @@ func TestPublishedRetryDoesNotEditPrivateConfirmation(t *testing.T) {
 	if _, edited := f.bot.edits[d.MessageID]; edited {
 		t.Fatal("retry edited the private confirmation")
 	}
-	f.public.calls(t, 1, 1)
+	f.public.calls(t, 1)
 }
 
 type cancelPublisher struct {
@@ -530,7 +484,7 @@ func TestCanceledPublicationKeepsDecisionAndReceiptForRecovery(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			p := cancelPublisher{publication.NewArticlePublisher(f.store, f.public, f.public, reviewChannel, 100), cancel, afterSend}
+			p := cancelPublisher{publication.NewArticlePublisher(f.store, f.public, reviewChannel, 100), cancel, afterSend}
 			s := approval.New(f.store, p, f.bot, reviewEditor, reviewChannel)
 			if _, err := s.PublishArticle(ctx, in); !errors.Is(err, context.Canceled) {
 				t.Fatal(err)
@@ -546,7 +500,7 @@ func TestCanceledPublicationKeepsDecisionAndReceiptForRecovery(t *testing.T) {
 			if !f.draft(t, in.PublicationID).Finished || !strings.Contains(f.bot.edits[d.MessageID], "published") {
 				t.Fatal("recovery did not confirm delivery")
 			}
-			f.public.calls(t, 1, 1)
+			f.public.calls(t, 1)
 		})
 	}
 }
@@ -564,7 +518,7 @@ func TestUnknownAndUnavailableButtonsHaveAccurateAnswers(t *testing.T) {
 			t.Fatal("missing or misleading answer", f.bot.answers)
 		}
 	}
-	f.public.calls(t, 1, 0)
+	f.public.calls(t, 0)
 }
 
 func TestUnknownPublicOutcomeIsNeverAutomaticallyRepeated(t *testing.T) {
@@ -573,14 +527,14 @@ func TestUnknownPublicOutcomeIsNeverAutomaticallyRepeated(t *testing.T) {
 	d := f.submit(t, in)
 	f.public.postError = &publication.SendFailure{Outcome: publication.PartUnknown, Code: "transport_outcome_unknown"}
 	handle(t, f.service, callback(d, "approve"))
-	f.public.calls(t, 1, 1)
+	f.public.calls(t, 1)
 	f.restart(t)
 	status, err := f.service.PublishArticle(t.Context(), in)
 	if err != nil || status.Status != publication.ArticleNeedsReview {
 		t.Fatal(status, err)
 	}
 	handle(t, f.service, callback(d, "approve"))
-	f.public.calls(t, 1, 1)
+	f.public.calls(t, 1)
 }
 
 func TestConcurrentMCPSubmissionsSendOneReview(t *testing.T) {
@@ -610,7 +564,7 @@ func TestConcurrentMCPSubmissionsSendOneReview(t *testing.T) {
 	if d := f.draft(t, in.PublicationID); d.State != "pending" {
 		t.Fatal(fmt.Sprintf("unexpected final state %s", d.State))
 	}
-	f.public.calls(t, 1, 0)
+	f.public.calls(t, 0)
 }
 
 func TestRawArticlePublisherCannotBypassPendingOrRejectedReview(t *testing.T) {
@@ -622,13 +576,13 @@ func TestRawArticlePublisherCannotBypassPendingOrRejectedReview(t *testing.T) {
 			if reject {
 				handle(t, f.service, callback(d, "reject"))
 			}
-			raw := publication.NewArticlePublisher(f.store, f.public, f.public, reviewChannel, 100)
+			raw := publication.NewArticlePublisher(f.store, f.public, reviewChannel, 100)
 			if _, err := raw.PublishArticle(t.Context(), in); err == nil {
 				t.Fatal("direct publisher bypassed the editor decision")
 			}
-			f.public.calls(t, 1, 0)
+			f.public.calls(t, 0)
 			if page, err := f.store.ArticleStatus(t.Context(), in.PublicationID); err != nil || page.MessageID != 0 || page.Status != publication.ArticlePending {
-				t.Fatal("blocked request changed the prepared page", page, err)
+				t.Fatal("blocked request changed the reserved post", page, err)
 			}
 		})
 	}
@@ -638,7 +592,7 @@ func TestInvalidEditKeepsSessionForCorrectedReply(t *testing.T) {
 	f := fixture(t)
 	in := reviewInput()
 	d := f.submit(t, in)
-	handle(t, f.service, callback(d, "article"))
+	handle(t, f.service, callback(d, "post"))
 	edit, err := f.store.GetEdit(t.Context(), reviewEditor)
 	if err != nil {
 		t.Fatal(err)
@@ -651,16 +605,16 @@ func TestInvalidEditKeepsSessionForCorrectedReply(t *testing.T) {
 		t.Fatal("invalid text altered the draft")
 	}
 	handle(t, f.service, editorMessage("Теперь корректный текст.", edit.PromptID))
-	if current := f.draft(t, in.PublicationID); current.Request.ArticleText != "Теперь корректный текст." || current.Revision != 2 {
+	if current := f.draft(t, in.PublicationID); current.Request.Announcement != "Теперь корректный текст." || current.Revision != 2 {
 		t.Fatal("corrected reply was not accepted")
 	}
-	f.public.calls(t, 1, 0)
+	f.public.calls(t, 0)
 }
 
 func TestLegacyPublishedReceiptDoesNotSendAnotherReview(t *testing.T) {
 	f := fixture(t)
 	in := reviewInput()
-	raw := publication.NewArticlePublisher(f.store, f.public, f.public, reviewChannel, 100)
+	raw := publication.NewArticlePublisher(f.store, f.public, reviewChannel, 100)
 	original, err := raw.PublishArticle(t.Context(), in)
 	if err != nil {
 		t.Fatal(err)
@@ -672,9 +626,9 @@ func TestLegacyPublishedReceiptDoesNotSendAnotherReview(t *testing.T) {
 	if f.bot.sent() != 0 {
 		t.Fatal("already published legacy request was sent for review")
 	}
-	f.public.calls(t, 1, 1)
+	f.public.calls(t, 1)
 	changed := in
-	changed.Title += " changed"
+	changed.Announcement += " changed"
 	if _, err = f.service.PublishArticle(t.Context(), changed); !errors.Is(err, publication.Code("publication_conflict")) {
 		t.Fatal("legacy content mismatch was accepted", err)
 	}
@@ -712,14 +666,14 @@ func TestPollConsumesUncertainPrivateSendWithoutAutomaticResend(t *testing.T) {
 	if current := f.draft(t, in.PublicationID); current.State != "delivery_unknown" || current.MessageID != 0 {
 		t.Fatal("uncertain review delivery did not invalidate controls")
 	}
-	f.public.calls(t, 1, 0)
+	f.public.calls(t, 0)
 }
 
 func TestPollConsumesApprovedConfigurationFailureAndAllowsExplicitRetry(t *testing.T) {
 	f := fixture(t)
 	in := reviewInput()
 	d := f.submit(t, in)
-	f.service = approval.New(f.store, publication.NewArticlePublisher(f.store, nil, f.public, reviewChannel, 100), f.bot, reviewEditor, reviewChannel)
+	f.service = approval.New(f.store, publication.NewArticlePublisher(f.store, nil, reviewChannel, 100), f.bot, reviewEditor, reviewChannel)
 	u := callback(d, "approve")
 	u.ID = 77
 	ctx, cancel := context.WithCancel(t.Context())
@@ -742,14 +696,14 @@ func TestPollConsumesApprovedConfigurationFailureAndAllowsExplicitRetry(t *testi
 	if current := f.draft(t, in.PublicationID); current.State != "approved" || !current.Finished {
 		t.Fatal("failed attempt will be automatically replayed after restart")
 	}
-	f.public.calls(t, 1, 0)
+	f.public.calls(t, 0)
 	if page, err := f.store.ArticleStatus(t.Context(), in.PublicationID); err != nil || page.Status != publication.ArticlePending || page.MessageID != 0 {
-		t.Fatal("configuration failure changed the prepared page", page, err)
+		t.Fatal("configuration failure changed the reserved post", page, err)
 	}
-	f.service = approval.New(f.store, publication.NewArticlePublisher(f.store, f.public, f.public, reviewChannel, 100), f.bot, reviewEditor, reviewChannel)
+	f.service = approval.New(f.store, publication.NewArticlePublisher(f.store, f.public, reviewChannel, 100), f.bot, reviewEditor, reviewChannel)
 	result, err := f.service.PublishArticle(t.Context(), in)
 	if err != nil || result.Status != publication.ArticlePublished {
 		t.Fatal("explicit retry of approved content failed", result, err)
 	}
-	f.public.calls(t, 1, 1)
+	f.public.calls(t, 1)
 }

@@ -8,13 +8,13 @@ import (
 )
 
 func TestPhotoCaptionLimitsAndOptionalIdentity(t *testing.T) {
-	in := ArticleInput{Title: "Title", ArticleText: "Article", Announcement: "Post"}
+	in := ArticleInput{Announcement: "Post"}
 	raw, err := json.Marshal(in)
-	if err != nil || string(raw) != `{"title":"Title","article_text":"Article","announcement":"Post"}` {
-		t.Fatal("empty image changed legacy identity", string(raw), err)
+	if err != nil || string(raw) != `{"announcement":"Post"}` {
+		t.Fatal("empty image changed post identity", string(raw), err)
 	}
 	in.ImageURL = "https://example.com/image.jpg?a=1&b=2"
-	in.Announcement = strings.Repeat("🤖", 1024-2-utf8.RuneCountInString(ArticleLinkLabel))
+	in.Announcement = strings.Repeat("🤖", 1024)
 	preview, err := PreviewArticle(in)
 	if err != nil || preview.ImageURL != in.ImageURL || utf8.RuneCountInString(preview.Announcement) != 1024 {
 		t.Fatal(preview, err)
@@ -36,7 +36,7 @@ func TestPhotoCaptionLimitsAndOptionalIdentity(t *testing.T) {
 }
 
 func TestTelegramPhotoSourceValidationAndCaptionLimit(t *testing.T) {
-	in := ArticleInput{Title: "Title", ArticleText: "Article", Announcement: "Post", ImageFileID: "AgAC-photo_123"}
+	in := ArticleInput{Announcement: "Post", ImageFileID: "AgAC-photo_123"}
 	preview, err := PreviewArticle(in)
 	if err != nil || !preview.ImageAttached || preview.PhotoSource() != in.ImageFileID {
 		t.Fatal(preview, err)
@@ -53,7 +53,7 @@ func TestTelegramPhotoSourceValidationAndCaptionLimit(t *testing.T) {
 	if _, err = PreviewArticle(in); SafeError(err) != "conflicting_image_sources" {
 		t.Fatal("conflicting attachment accepted", err)
 	}
-	in.ImageBase64, in.Announcement = "", strings.Repeat("a", 1024)
+	in.ImageBase64, in.Announcement = "", strings.Repeat("a", 1025)
 	if _, err = PreviewArticle(in); SafeError(err) != "photo_caption_too_long" {
 		t.Fatal("Telegram photo bypassed caption limit", err)
 	}

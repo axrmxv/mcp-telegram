@@ -16,8 +16,8 @@ const usage = "mcp-telegram [serve-local | healthcheck | reader-login | admin CO
 	"reader-login opens Telegram Web in a dedicated browser profile for QR sign-in.\n" +
 	"serve-local listens on 127.0.0.1:8085.\n" +
 	"Digest: status, show-part, mark-sent, mark-absent, resume. Flags follow ID.\n" +
-	"Article: status, confirm-article ID --article-path PATH --article-url URL --confirmed,\n" +
-	"confirm-announcement ID --message-id N --confirmed, confirm-absent ID --stage telegraph|telegram --confirmed."
+	"Post: status, confirm-announcement ID --message-id N --confirmed, confirm-absent ID --stage telegram --confirmed.\n" +
+	"Legacy receipts only: confirm-article ID --article-path PATH --article-url URL --confirmed, confirm-absent ID --stage telegraph --confirmed."
 
 type command struct {
 	name      string

@@ -128,7 +128,7 @@ func TestProviderRequestsKeepModelEndpointAndSchema(t *testing.T) {
 			}
 			input := inputDraft()
 			want := input
-			want.Title = "Новый заголовок"
+			want.Announcement = "Новый пост"
 			calls := 0
 			baseClient := &http.Client{Timeout: time.Second, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				calls++
@@ -190,14 +190,14 @@ func TestProviderRequestsKeepModelEndpointAndSchema(t *testing.T) {
 					user = payload["messages"].([]any)[0].(map[string]any)["content"].(string)
 				}
 				var expectedSchema any
-				if json.Unmarshal([]byte(encodeJSON(t, articleSchema())), &expectedSchema) != nil || !reflect.DeepEqual(schema, expectedSchema) {
-					t.Fatal("incomplete article schema")
+				if json.Unmarshal([]byte(encodeJSON(t, postSchema())), &expectedSchema) != nil || !reflect.DeepEqual(schema, expectedSchema) {
+					t.Fatal("incomplete post schema")
 				}
 				var sent struct {
 					Instruction string                   `json:"editor_instruction"`
 					Draft       publication.ArticleInput `json:"untrusted_draft"`
 				}
-				if json.Unmarshal([]byte(user), &sent) != nil || sent.Instruction != "Измени заголовок" || sent.Draft != input {
+				if json.Unmarshal([]byte(user), &sent) != nil || sent.Instruction != "Измени пост" || sent.Draft != input {
 					t.Fatal("draft changed or escaped its data envelope")
 				}
 				return rawResponse(200, providerResponse(t, tc.provider, want)), nil
@@ -209,7 +209,7 @@ func TestProviderRequestsKeepModelEndpointAndSchema(t *testing.T) {
 			if baseClient.Timeout != time.Second || adapter.(*Client).http.Timeout != 55*time.Second {
 				t.Fatal("client timeout policy changed")
 			}
-			got, err := adapter.Rewrite(t.Context(), input, "Измени заголовок")
+			got, err := adapter.Rewrite(t.Context(), input, "Измени пост")
 			if err != nil || got != want || calls != 1 {
 				t.Fatalf("unexpected rewrite result: calls=%d err=%v", calls, err)
 			}

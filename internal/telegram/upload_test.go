@@ -3,7 +3,6 @@ package telegram
 import (
 	"bytes"
 	"encoding/base64"
-	"encoding/json"
 	"image"
 	"image/png"
 	"io"
@@ -50,8 +49,7 @@ func TestPhotoUploadsOriginalBytesDirectlyToTelegram(t *testing.T) {
 						fields[part.FormName()] = string(data)
 					}
 				}
-				var entities []messageEntity
-				if photos != 1 || fields["caption"] != "Post\n\nЧитать статью" || json.Unmarshal([]byte(fields["caption_entities"]), &entities) != nil || len(entities) != 1 || entities[0].URL != "https://telegra.ph/Test-12-09" {
+				if photos != 1 || fields["caption"] != "Post" || fields["caption_entities"] != "" {
 					t.Fatal("invalid multipart caption")
 				}
 				if private {
@@ -68,12 +66,12 @@ func TestPhotoUploadsOriginalBytesDirectlyToTelegram(t *testing.T) {
 				return response(200, `{"ok":true,"result":{"message_id":88,"chat":{"id":-100123456,"type":"channel"}}}`), nil
 			})}
 			if private {
-				id, err := NewReviewBot(client, testToken, reviewEditor).SendPost(t.Context(), "Post\n\nЧитать статью", "https://telegra.ph/Test-12-09", source)
+				id, err := NewReviewBot(client, testToken, reviewEditor).SendPost(t.Context(), "Post", source)
 				if err != nil || id != "saved-upload" {
 					t.Fatal(id, err)
 				}
 			} else {
-				id, err := New(client, testToken, testChannel).SendAnnouncement(t.Context(), "Post\n\nЧитать статью", "https://telegra.ph/Test-12-09", source)
+				id, err := New(client, testToken, testChannel).SendAnnouncement(t.Context(), "Post", source)
 				if err != nil || id != 88 {
 					t.Fatal(id, err)
 				}

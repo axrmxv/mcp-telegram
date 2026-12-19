@@ -15,7 +15,7 @@ import (
 )
 
 func storeReviewRequest() publication.ArticleRequest {
-	return publication.ArticleRequest{PublicationID: "review:store:01", ArticleInput: publication.ArticleInput{Title: "Reviewed article", ArticleText: "Exact article text", Announcement: "Exact channel post"}}
+	return publication.ArticleRequest{PublicationID: "review:store:01", ArticleInput: publication.ArticleInput{Announcement: "Exact channel post"}}
 }
 func storeReviewHash(in publication.ArticleInput) string {
 	raw, _ := json.Marshal(in)
@@ -161,7 +161,7 @@ func TestReviewRecoveryRetainsPendingAndApprovedButInvalidatesInFlightDelivery(t
 			}
 		}
 	}
-	edit := approval.Edit{PublicationID: "review:store:01-pending", Token: strings.Repeat("b", 32), Field: "article", PromptID: 50}
+	edit := approval.Edit{PublicationID: "review:store:01-pending", Token: strings.Repeat("b", 32), Field: "post", PromptID: 50}
 	if err = s.SaveEdit(t.Context(), 123, edit); err != nil {
 		t.Fatal(err)
 	}
