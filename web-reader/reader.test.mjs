@@ -57,7 +57,7 @@ async function fixture(t) {
           return { dialogs: [dialog], chats: [channel] };
         }
         if (method === 'messages.getHistory') {
-          if (params.peer.chat_id === 20) return { messages: window.groupMessages, users: window.users };
+          if (params.peer.chat_id === 20) return { messages: window.groupMessages, users: window.users, chats: [channel] };
           if (params.peer.channel_id !== 17 || params.peer.access_hash !== 'secret') throw Error();
           if (!params.offset_id && params.offset_date !== 100) throw Error();
           return { messages: data.filter(m => !params.offset_id || m.id < params.offset_id).slice(0, params.limit), users: window.users };
@@ -123,22 +123,28 @@ test('History identifies visible senders and only includes their available phone
       { ...base, fwd_from: { from_id: user(99) } }
     ];
     window.users = [
-      { _: 'user', id: '17', phone: '12025550123', access_hash: 'secret' },
-      { _: 'user', id: 18, phone: '' },
-      { _: 'user', id: 19 },
-      { _: 'user', id: 99, phone: '12025550199' }
+      { _: 'user', id: '17', first_name: 'Анна', last_name: 'Тестова', username: 'anna_test', phone: '12025550123', access_hash: 'secret' },
+      { _: 'user', id: 18, first_name: 'Иван', phone: '' },
+      { _: 'user', id: 19, usernames: [
+        { username: 'old_name', pFlags: {} }, { username: 'active_name', pFlags: { active: true } }
+      ] },
+      { _: 'user', id: 99, first_name: 'Original', username: 'original', phone: '12025550199' }
     ];
     window.messages.find(m => m.id === 4).from_id = user(17);
   });
   const req = { ...history, source_id: 'chat:20' };
   const group = (await run(req)).result.messages;
   assert.deepEqual(group.map(m => m.author_id), ['user:17', 'user:18', 'channel:17', 'chat:20', 'user:19', undefined]);
+  assert.deepEqual(group.map(m => m.author_name), ['Анна Тестова', 'Иван', 'Вести', 'Группа', undefined, undefined]);
+  assert.deepEqual(group.map(m => m.author_username), ['anna_test', undefined, 'test17', undefined, 'active_name', undefined]);
   assert.ok(group.every(m => !('author_phone' in m)));
   const withPhones = (await run({ ...req, include_author_phone: true })).result.messages;
   assert.deepEqual(withPhones, [{ ...group[0], author_phone: '12025550123' }, ...group.slice(1)]);
   assert.ok(!JSON.stringify(withPhones).includes('secret'));
   const posts = (await run({ ...history, include_author_phone: true })).result.messages;
   assert.equal(posts[0].author_id, 'channel:17');
+  assert.equal(posts[0].author_name, 'Вести');
+  assert.equal(posts[0].author_username, 'test17');
   assert.ok(!('author_phone' in posts[0]));
   assert.equal(posts[1].author_id, 'user:17');
   assert.equal(posts[1].author_phone, '12025550123');

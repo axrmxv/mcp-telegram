@@ -41,6 +41,34 @@ export function createReader() {
     if (/^(user|channel|chat):[1-9][0-9]{0,15}$/.test(id)) return id;
   }
 
+  function username(peer) {
+    return peer.username || peer.usernames?.find(u => u.pFlags?.active)?.username;
+  }
+
+  function messageAuthors(result, item, includePhone) {
+    // Keep only public-facing fields for the sender, never the full Telegram peer.
+    const authors = new Map([[item.source_id, { author_name: item.title, author_username: item.username }]]);
+    for (const chat of result.chats ?? []) {
+      if (chat._ !== 'channel' && chat._ !== 'chat') continue;
+      const id = chat._ + ':' + chat.id;
+      const fallback = authors.get(id);
+      authors.set(id, {
+        author_name: chat.title || fallback?.author_name,
+        author_username: username(chat) || fallback?.author_username
+      });
+    }
+    for (const user of result.users ?? []) {
+      if (user._ !== 'user') continue;
+      const name = [user.first_name, user.last_name].map(s => s?.trim()).filter(Boolean).join(' ');
+      const author = { author_name: name || undefined, author_username: username(user) };
+      if (includePhone && typeof user.phone === 'string' && /^\+?[0-9]+$/.test(user.phone)) {
+        author.author_phone = user.phone;
+      }
+      authors.set('user:' + user.id, author);
+    }
+    return authors;
+  }
+
   function inputPeer(peer, result) {
     if (peer._ === 'peerChat') return { _: 'inputPeerChat', chat_id: peer.chat_id };
     if (peer._ === 'peerChannel') {
@@ -199,14 +227,7 @@ export function createReader() {
     });
     if (!Array.isArray(res.messages)) throw incompatible;
     if (file) return download(res.messages[0], req);
-    const phones = new Map();
-    if (req.include_author_phone === true) {
-      for (const u of res.users ?? []) {
-        if (u._ === 'user' && typeof u.phone === 'string' && /^\+?[0-9]+$/.test(u.phone)) {
-          phones.set('user:' + u.id, u.phone);
-        }
-      }
-    }
+    const authors = messageAuthors(res, item, req.include_author_phone === true);
     const page = { source: item, messages: [] };
     for (const m of res.messages) {
       if (m.id <= 0 || (req.before_id && m.id >= req.before_id)) continue;
@@ -217,12 +238,12 @@ export function createReader() {
         break;
       }
       if (!visible(m, id) || m.date >= req.end) continue;
+      const author_id = authorID(m, item);
       const msg = {
-        message_id: m.id, author_id: authorID(m, item),
+        message_id: m.id, author_id, ...authors.get(author_id),
         date: new Date(m.date * 1000).toISOString().replace('.000Z', 'Z'),
         text: m.message || '', attachment: media(m.media)?.attachment
       };
-      if (phones.has(msg.author_id)) msg.author_phone = phones.get(msg.author_id);
       if (m.grouped_id) msg.album_id = String(m.grouped_id);
       if (id.startsWith('channel:')) {
         msg.url = 'https://t.me/' + (item.username || 'c/' + id.slice(8)) + '/' + m.id;
