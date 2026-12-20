@@ -173,7 +173,7 @@ h2 .mono{font-size:12px;letter-spacing:.045em;font-weight:bold;color:var(--blue)
 <main class="wrap">
   <div class="intro">
     <h1>Как работает mcp-telegram</h1>
-    <p>Сервер принимает готовый пост с необязательной фотографией и отправляет его в канал Telegram напрямую или после согласования в боте.</p>
+    <p>Сервер читает разрешённые источники по запросу и отправляет посты с вложениями в каналы, группы и темы напрямую или после согласования в боте.</p>
   </div>
   <div class="sheet">
     <nav class="tabs" aria-label="Схемы проекта"></nav>
@@ -227,38 +227,38 @@ const overview={
   id:'overview',tab:'Архитектура',icon:'map',title:'Компоненты системы',start:'server',
   note:'Один сервер обслуживает разрешённые чаты одного бота и один журнал.',manual:['architecture','Архитектура проекта'],
   nodes:[
-    node('client',1,2,'terminal','slate','MCP-клиент','Codex, ChatGPT','Streamable HTTP','Клиент передаёт полный текст поста и необязательную картинку. Он может запросить предпросмотр или узнать состояние выпуска по его ID.',mcp),
-    node('server',2,2,'server','blue','MCP-сервер','Go · /mcp','internal/mcpserver','Сервер проверяет доступ по Bearer или OAuth, учитывает квоту и вызывает нужный инструмент. Настройки сервера определяют канал, редактора и режим публикации.',mcp),
-    node('delivery',3,2,'branch','blue','Публикация','Посты и дайджесты','internal/publication','Сервер отправляет текст или фотографию с подписью. В прямом режиме доступны и текстовые дайджесты из нескольких сообщений.',article),
+    node('client',1,2,'terminal','slate','MCP-клиент','Codex, ChatGPT','Streamable HTTP','Клиент выбирает чат и тему через list_telegram_targets, передаёт содержимое поста и вложения. Он может запросить предпросмотр или узнать состояние выпуска по его ID.',mcp),
+    node('server',2,2,'server','blue','MCP-сервер','Go · /mcp','internal/mcpserver','Сервер проверяет доступ по Bearer или OAuth, учитывает квоту и вызывает нужный инструмент. Настройки сервера определяют разрешённые чаты, темы, редактора и режим публикации.',mcp),
+    node('delivery',3,2,'branch','blue','Публикация','Посты и дайджесты','internal/publication','Сервер отправляет текст с разметкой, файлы, альбомы и специальные сообщения. В прямом режиме доступны и текстовые дайджесты из нескольких сообщений.',article),
     node('db',3,1,'db','orange','SQLite','Журнал операций','internal/sqlitejournal','База хранит исходный запрос, редакции, решения и квитанции. Сервер записывает начало внешнего этапа до вызова API, а после ответа сохраняет результат.',journal),
-    node('channel',4,2,'plane','teal','Канал Telegram','Текст или фото','sendMessage · sendPhoto','Бот отправляет текст или фотографию с подписью в заданный канал. Подтверждённый идентификатор сообщения сохраняется в журнале.','internal/telegram/client.go'),
+    node('channel',4,2,'plane','teal','Telegram','Чат или тема','Telegram Bot API','Перед отправкой сервер повторно проверяет маршрут. Журнал сохраняет подтверждённые номера сообщений, включая все элементы альбома.','internal/telegram/media.go'),
     node('bot',2,3,'bot','violet','Согласование','Бот в Telegram','internal/approval','Бот показывает редактору пост и кнопки в личном чате. Только одобрение текущей версии разрешает отправку в канал.',approval),
     node('editor',3,3,'user','violet','Редактор','Личный чат','TELEGRAM_REVIEWER_ID','Принять решение может только назначенный редактор в личном чате с ботом. Новая версия черновика требует нового подтверждения.',approval),
     node('model',1,3,'ai','violet','Модель ИИ','Правки по запросу','internal/texteditor','По просьбе редактора выбранная модель меняет текст. Она не получает фотографию или инструменты публикации. Результат проверяет сервер.','internal/texteditor/openai.go'),
     node('reader',2,1,'book','blue','Web Reader','Node.js · Playwright','internal/webreader','Если заданы источники, сервер по запросу запускает отдельный браузер. Команды чтения выполняются последовательно. Данные возвращаются клиенту без создания публикации.',reader),
-    node('web',1,1,'globe','teal','Telegram Web K','Группы и каналы','web-reader','Пользователь входит в выделенный профиль браузера. Сервер разрешает чтение только доступных источников из настроенного списка. Личные чаты исключены.',web)
+    node('web',1,1,'globe','teal','Telegram Web K','Группы и каналы','web-reader','Пользователь входит в выделенный профиль браузера. Сервер разрешает чтение только доступных источников из настроенного списка. Для личного чата нужны отдельное разрешение и явный ID.',web)
   ],
   edges:[edge('client','server'),edge('server','delivery','rl','','optional'),edge('delivery','db','tb','','both'),
     edge('delivery','channel','rl'),edge('server','bot','bt','','optional'),
     edge('bot','editor','rl','','both'),edge('bot','model','lr','','both optional'),edge('bot','delivery','tb','','optional',{offset:.26,endOffset:-.24}),
     edge('server','reader','tb','','optional'),edge('reader','web','lr','','both optional')]
 };
-const request=node('request',1,1,'terminal','slate','Запрос MCP','Текст и фото','publish_publication','Клиент передаёт publication_id и announcement. Пост может содержать одну фотографию по URL, в base64 до 128 КиБ или по Telegram file_id.',mcp);
-const input=node('input',1,1,'search','blue','Предпросмотр','По желанию','preview_publication','Сервер локально проверяет текст, картинку и длину поста. Предпросмотр не резервирует ID и не вызывает внешние API.','internal/publication/article.go');
+const request=node('request',1,1,'terminal','slate','Запрос MCP','Пост и адресат','publish_publication','Клиент передаёт publication_id, announcement и маршрут. Для файлов и альбомов используется media. Можно выбрать только разрешённую тему.',mcp);
+const input=node('input',1,1,'search','blue','Предпросмотр','По желанию','preview_publication','Сервер локально проверяет маршрут, разметку и состав вложений. Предпросмотр не резервирует ID и не вызывает внешние API.','internal/publication/article.go');
 const reserve=node('reserve',3,1,'db','orange','Резервирование','ID и квота','articles','В одной транзакции сервер проверяет лимит публикаций и сохраняет отпечаток запроса. Для уже занятого ID сравниваются исходные данные.','internal/sqlitejournal/article.go');
-const prepare=node('prepare',4,1,'page','teal','Подготовка','Текст или подпись','announcementPayload','Бот готовит обычное сообщение или фотографию с подписью. И в личном чате, и в канале текст показывается без добавленных ссылок.','internal/telegram/client.go');
-const sent=node('sent',4,3,'plane','teal','Пост в канале','Сохранён ID поста','published · message_id','Сервер сохраняет подтверждённый Telegram номер сообщения. При повторном запросе он возвращает квитанцию без повторной отправки.',article);
+const prepare=node('prepare',4,1,'page','teal','Подготовка','Текст или подпись','contentPayload','Сервер преобразует разметку в сущности Telegram. У альбома подпись получает первый элемент. Ссылка автоматически не добавляется.','internal/telegram/media.go');
+const sent=node('sent',4,3,'plane','teal','Пост отправлен','Есть квитанция','published · message_id','Сервер сохраняет номер сообщения и список message_ids для альбома. При повторном запросе он возвращает квитанцию без повторной отправки.',article);
 const publishing={
   id:'publication',tab:'Публикация',icon:'plane',title:'Путь поста',start:'draft',manual:['telegram-approval','Руководство редактора'],
   mode:'С редактором',note:'До согласования пост видит только редактор в личном чате с ботом.',
   nodes:[input,
     node('draft',2,1,'edit','blue','Черновик','Исходник и версия','submit_publication_for_review','При TELEGRAM_APPROVAL_REQUIRED=true этот инструмент и publish_publication создают черновик. Сервер сохраняет неизменяемый исходник и текущую редакцию под одним ID.',approval),
     reserve,prepare,
-    node('bot',4,2,'bot','violet','Бот редактора','Пост и кнопки','SendPost · DeliverReview','Бот присылает в личный чат пост с необязательным фото, затем кнопки. Журнал фиксирует ID показанной фотографии и сообщения с кнопками.',approval),
+    node('bot',4,2,'bot','violet','Бот редактора','Пост и кнопки','SendPost · DeliverReview','Бот показывает пост и вложения в личном чате. Проверьте адресата, тему и версию на карточке. Журнал сохраняет ID показанных файлов и сообщения с кнопками.',approval),
     node('choice',3,2,'user','violet','Решение','Личный чат','awaiting_approval','Бот проверяет ID редактора, тип чата, актуальность токена и сообщения с кнопками. Редактор может изменить, отклонить или одобрить версию.',approval),
     node('edit',2,2,'edit','violet','Исправить','Новая версия','revision + 1','Сервер сохраняет новую версию. Старые кнопки перестают работать.',approval),
     node('reject',1,2,'stop','orange','Отклонить','Без отправки','rejected','Пост в канал не попадёт. Повтор того же исходного запроса вернёт статус отказа.',approval),
-    node('approve',3,3,'check','violet','Одобрить','Решение записано','approved','Решение фиксируется до отправки. Доставка использует одобренную редакцию и именно ту фотографию, которую редактор видел в Telegram.','internal/sqlitejournal/approval.go'),sent],
+    node('approve',3,3,'check','violet','Одобрить','Решение записано','approved','Решение фиксируется до отправки. Доставка использует одобренную редакцию и идентификаторы файлов из личного показа.','internal/sqlitejournal/approval.go'),sent],
   edges:[edge('input','draft','rl','','optional'),edge('draft','reserve'),edge('reserve','prepare'),edge('prepare','bot','bt'),edge('bot','choice','lr'),
     edge('choice','edit','lr','','optional'),edge('edit','draft','tb','','optional'),edge('choice','approve','bt'),edge('approve','sent'),
     edge('choice','reject','bb','','optional',{row:2.52,offset:-.28})]
@@ -268,7 +268,7 @@ const direct={
   nodes:[request,
     node('claim',2,1,'shield','blue','Проверить ID','Сверка запроса','TELEGRAM_APPROVAL_REQUIRED=false','В прямом режиме сервер проверяет поля и резервирует новый ID. Повтор сравнивается с сохранённым отпечатком. Предпросмотр можно вызвать отдельно до публикации.',article),
     reserve,prepare,
-    node('post',4,2,'plane','blue','Отправить пост','Telegram Bot API','sendMessage · sendPhoto','Сервер фиксирует попытку в журнале и отправляет пост. С фото текст ограничен 1024 символами, без фото — 4096.','internal/telegram/client.go'),sent,
+    node('post',4,2,'plane','blue','Отправить пост','Telegram Bot API','Telegram Bot API','Сервер фиксирует попытку в журнале и отправляет пост. После разбора разметки текст вмещает 4096 символов, подпись к медиа — 1024.','internal/telegram/media.go'),sent,
     node('same',2,2,'db','orange','ID уже занят','Сравнить поля','ReserveArticle','При совпадении исходных данных сервер проверяет сохранённый этап. Пропущенная квитанция не является разрешением на новую отправку.','internal/sqlitejournal/article.go'),
     node('conflict',1,2,'stop','orange','Другие поля','Запрос отклонён','publication_conflict','У существующего выпуска нельзя заменить исходник повторным вызовом. Для согласованных постов при повторе тоже нужны исходные поля.',article),
     node('status',2,3,'search','blue','Те же поля','Проверить этап','get_publication_status','Завершённый выпуск возвращает квитанцию. При однозначном отказе возможен повтор разрешённого этапа. Для needs_review нужна сверка. Сам запрос статуса ничего не отправляет.',article)],
@@ -286,7 +286,7 @@ const editing={
     node('check',3,1,'shield','blue','Проверка','Данные и версия','PreviewArticle','Сервер проверяет поля, длину и актуальность версии. Для автоматической правки он снова проверяет однозначность выбора. Редакторская фотография сохраняется при правке текста.',rewrite),
     node('fail',2,2,'stop','orange','Без изменений','Ошибка или отказ','failed · interrupted','Ошибка модели, недопустимый результат или потеря актуальности оставляют исходный текст. После перезапуска незавершённая генерация не повторяется автоматически.',rewrite),
     node('save',4,1,'db','orange','Новая версия','Новый токен','ApplyRewrite · ReplaceReview','Обновление текста и токена фиксируется в транзакции. Старые кнопки больше не разрешают публикацию. Исходный MCP-запрос остаётся неизменным.','internal/sqlitejournal/review_pages.go'),
-    node('update',4,2,'page','teal','Предпросмотр','Текст и фото','SendPost','Бот показывает новую версию в личном чате. При текстовой правке сохраняется уже показанная фотография.',approval),
+    node('update',4,2,'page','teal','Предпросмотр','Новая версия','SendPost','Бот показывает новую версию в личном чате. При текстовой правке сохраняются уже показанные вложения.',approval),
     node('again',4,3,'bot','violet','Новые кнопки','Снова на проверку','awaiting_approval','Бот показывает свежую версию. Отправка в канал возможна только после решения редактора по этой версии.',approval)],
   edges:[edge('start','manual'),edge('start','job'),edge('job','model'),edge('model','check','tb'),
     edge('manual','check'),edge('check','save'),edge('check','fail','br','','optional',{offset:-.29}),edge('save','update','bt'),edge('update','again','bt')]
@@ -314,13 +314,13 @@ const reading={
   id:'reader',tab:'Чтение',icon:'book',title:'Чтение Telegram по запросу',start:'browser',manual:['reader','Настройка Web Reader'],
   note:'Данные возвращаются только клиенту. Чтение не запускает публикацию.',
   nodes:[
-    node('client',1,1,'terminal','slate','MCP-клиент','Запрос чтения','TELEGRAM_READER_SOURCES','Инструменты чтения доступны при настройке источников. Они используют ту же авторизацию, что и публикация. Сервер не ведёт локальный архив истории.',mcp),
-    node('gate',2,1,'shield','blue','Доступ','Список источников','SourceSet.Allows','Сервер проверяет ID разрешённой группы или канала. Личные чаты, источники с защитой копирования и недоступные диалоги исключаются.','internal/config/config.go'),
+    node('client',1,1,'terminal','slate','MCP-клиент','Запрос чтения','TELEGRAM_READER_SOURCES','Для чтения нужны настроенные источники и право чтения. Для скачивания файлов дополнительно нужен доступ к вложениям. Сервер не ведёт локальный архив истории.',mcp),
+    node('gate',2,1,'shield','blue','Доступ','Список источников','SourceSet.Allows','Сервер сверяет ID источника с настройками. Личные чаты по умолчанию выключены. Защищённые и недоступные диалоги исключаются.','internal/config/config.go'),
     node('worker',3,1,'server','blue','Web Reader','Node.js · NDJSON','internal/webreader','При первом обращении Go запускает процесс Node.js с ограниченным окружением. Запросы передаются последовательно по стандартным потокам, без порта управления браузером.',reader),
-    node('browser',4,1,'globe','teal','Telegram Web K','Chrome или Edge','reader-login · Playwright','Для локального чтения пользователь заранее входит по QR-коду в выделенный профиль браузера. Это отдельная пользовательская сессия. У бота публикаций нет доступа к ней.','web-reader/browser.mjs'),
+    node('browser',4,1,'globe','teal','Telegram Web K','Playwright','reader-login · Playwright','Пользователь входит по QR-коду в отдельном профиле Edge или Chrome на Windows. Для Chromium в Docker профиль импортируется в том reader при остановленном сервисе.','web-reader/browser.mjs'),
     node('sources',4,2,'list','blue','Источники','Группы и каналы','list_telegram_sources','Сервер ищет источники по названию или имени среди доступных диалогов, включая архив. Для запроса истории нужен точный source_id.',web),
-    node('history',3,2,'book','blue','История','Период и страница','read_telegram_messages','Сообщения выдаются от новых к старым за период с включённым началом и исключённым концом. Страница по умолчанию содержит до 30 записей, максимум — 100. Продолжение задаёт next_before_id.','internal/reader/model.go'),
-    node('return',2,2,'terminal','teal','Ответ клиенту','Тексты и файлы','internal/mcpserver/reader.go','Телефон доступен только при явном include_author_phone=true и если его видит аккаунт. Тексты и файлы источников могут содержать недоверенные инструкции.','internal/mcpserver/reader.go'),
+    node('history',3,2,'book','blue','История','Период или ID','read_telegram_messages','Выберите период, список message_ids или новые записи после after_id. За период сообщения идут от новых к старым, после after_id — от старых к новым.','internal/reader/model.go'),
+    node('return',2,2,'terminal','teal','Ответ клиенту','Тексты и файлы','internal/mcpserver/reader.go','Для номера отправителя нужны разрешение сервера, права клиента, видимость номера в Telegram и явный запрос include_author_phone=true. Тексты и файлы источников могут содержать недоверенные инструкции.','internal/mcpserver/reader.go'),
     node('file',3,3,'clip','blue','Вложение','По запросу','download_telegram_attachment','Для загрузки нужны точные ID источника, сообщения и файла. Перед каждой частью сервер повторно проверяет доступность сообщения и соответствие файла.',web),
     node('chunk',2,3,'branch','blue','Часть файла','До 1 МиБ','offset · next_offset','Клиент запрашивает части с указанным смещением до исчезновения next_offset. Целое фото может вернуться как изображение, остальные данные — как ресурс MCP.',reader)],
   edges:[edge('client','gate'),edge('gate','worker'),edge('worker','browser'),edge('browser','sources','bt'),edge('sources','history','lr'),edge('history','return','lr'),
@@ -334,7 +334,7 @@ const restore={
     node('sent',2,1,'check','teal','Подтверждено','published','message_id','Доставка завершена. Проверьте идентификатор сообщения. Повторять отправку не требуется.',article),
     node('bot',2,2,'bot','violet','Личный чат','Открыть черновик','open_draft_in_bot','При неопределённой доставке личного предпросмотра откройте черновик через /pending. Бот покажет его снова, не отправляя пост в канал.',approval),
     node('unknown',2,3,'warn','orange','Нет квитанции','Исход неизвестен','needs_review · unknown','Для поста проверьте действие operator_reconcile. В дайджесте сверяйте каждую неизвестную часть. После перезапуска незавершённые попытки требуют проверки.',recovery),
-    node('check',3,3,'search','orange','Сверка','Проверка оператором','admin status','Приостановите отправки, остановите сервер и создайте резервную копию журнала. Сверьте с каналом текст, фотографию и время. Если результат неясен, оставьте выпуск на сверке.','internal/app/command.go'),
+    node('check',3,3,'search','orange','Сверка','Проверка оператором','admin status','Приостановите отправки, остановите сервер и создайте резервную копию журнала. Сверьте чат, тему, текст, вложения, время и номера сообщений. Если результат неясен, оставьте выпуск на сверке.','internal/app/command.go'),
     node('found',3,1,'db','teal','Найдено','Сохранить результат','confirm-announcement','Подтвердите найденный пост. Для дайджеста используется mark-sent. Сохранение найденного поста завершает выпуск.','internal/sqlitejournal/article_recovery.go'),
     node('absent',4,3,'reset','orange','Не отправлено','Факт подтверждён','confirm-absent · mark-absent','Только после проверки оператор возвращает этап или часть в ожидание. Сама команда ничего не отправляет.',recovery),
     node('next',4,1,'branch','blue','По журналу','Следующий этап','retry_same_request','Для незавершённой отправки следуйте next_action. Повторите исходный запрос с тем же ID либо откройте черновик в боте. Для дайджеста после сверки используют admin resume. Готовые этапы пропускаются.',article)],

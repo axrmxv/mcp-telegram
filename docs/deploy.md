@@ -25,6 +25,11 @@ Chromium для [Reader](reader.md). При пустом `TELEGRAM_READER_SOURCE
 5. Храните SQLite на локальном диске, не на NFS/SMB. Не запускайте несколько
    экземпляров приложения с одной БД.
 
+Если вы подключаете [Reader](reader.md#docker-compose), перенесите профиль
+до запуска `bridge`. При переходе с одного канала на каталог адресатов
+[проверьте условия миграции](routing.md#обновление-sqlite) до любого открытия
+журнала новой версией, включая `admin status`.
+
 При переходе на версию без Telegraph удалите `TELEGRAPH_ACCESS_TOKEN` из
 окружения сервиса и обновите список инструментов в клиенте. До первого
 запуска с новым кодом сделайте [резервную копию](#резервное-копирование-и-восстановление).
@@ -95,7 +100,8 @@ volumes для сертификатов и конфигурации. Caddy по�
 Сохраняйте Host и Authorization, проксируйте весь origin, включая
 `/.well-known/…` в режиме OAuth. Не добавляйте Basic Auth поверх MCP:
 этот заголовок уже используется приложением. Для MCP отключите буферизацию
-ответов, разрешите запросы до 256 КиБ и тайм-аут чтения не менее 180 секунд.
+ответов. Согласуйте предел запроса с `MCP_MAX_BODY_BYTES` (по умолчанию
+256 КиБ) и тайм-аут с длительностью загрузки. В примере тайм-аут равен 180 секундам.
 Пример: [Caddyfile для proxy на хосте](Caddyfile.example).
 
 Если proxy работает в другом контейнере, его `127.0.0.1` не указывает на
@@ -150,7 +156,9 @@ docker compose --env-file .env.test -p mcp-telegram-test up -d --build --wait br
 docker compose up -d --build --force-recreate --wait bridge
 ```
 
-Для VPS с Caddy добавьте `--profile https`. Обычный `docker compose restart`
+Для обновления обоих сервисов с Caddy используйте
+`docker compose --profile https up -d --build --force-recreate --wait`.
+Обычный `docker compose restart`
 перезапускает прежний контейнер и не применяет новое окружение или порты.
 При смене MCP-ключа обновите также настройки клиентов.
 
@@ -186,12 +194,40 @@ Volume содержит исходные и исправленные текст�
 и скопируйте весь volume. У работающей WAL-базы нельзя копировать только
 основной файл `.sqlite3`.
 
-Контрольное восстановление в отдельный временный volume из Bash:
+### Копия перед обновлением
+
+Выполните из Bash до замены образа. Понадобится уже созданный контейнер
+`bridge`. Если вы меняли проект или файл окружения, укажите те же параметры
+`--env-file` и `-p` во всех командах Compose. Скрипт оставляет сервис остановленным.
+```bash
+set -eu
+umask 077
+backup=$(mktemp -d)
+container=$(docker compose ps --all -q bridge)
+test -n "$container"
+docker compose stop bridge
+docker run --rm --network none --volumes-from "$container:ro" golang:1.26.8 tar --exclude=./reader -cf - -C /data . > "$backup/journal.tar"
+tar -tf "$backup/journal.tar" | grep -Fx './publications.sqlite3'
+printf 'Архив журнала %s\n' "$backup/journal.tar"
+```
+
+Перенесите архив из временного каталога в защищённое постоянное хранилище.
+Сохраните прежнюю конфигурацию отдельно. После проверки копии можно
+[обновить сервис](#обновления-и-перезапуски). Команды `admin` открывают
+журнал и могут применить миграции.
+
+### Контрольное восстановление
+
+Следующий пример для действующего окружения создаёт собственную копию,
+сравнивает квитанцию и снова запускает сервис. При [операторской сверке](recovery.md)
+ограничьтесь копией из предыдущего раздела до завершения проверки.
+
 
 ```bash
 set -eu
 id=editorial:example:01  # ID уже опубликованного тестового выпуска
-container=$(docker compose ps -q bridge)
+container=$(docker compose ps --all -q bridge)
+test -n "$container"
 umask 077
 backup=$(mktemp -d)
 docker compose stop bridge
