@@ -23,13 +23,28 @@ func parseEnvironment(values map[string]string) (Config, error) {
 	return parse(func(key string) (string, bool) { value, ok := values[key]; return value, ok })
 }
 
-func TestOptionalTelegraphToken(t *testing.T) {
+func TestTokensAndEmptyURLFragments(t *testing.T) {
 	values := validEnvironment()
-	for _, token := range []string{"", "synthetic-telegraph-access-token"} {
-		values["TELEGRAPH_ACCESS_TOKEN"] = token
-		c, err := parseEnvironment(values)
-		if err != nil || c.TelegraphToken != token {
-			t.Fatal("incorrect Telegraph configuration")
+	values["TELEGRAM_BOT_TOKEN"] = "123456789:abcDEF_123456789-test"
+	if _, err := parseEnvironment(values); err != nil {
+		t.Fatal("valid token rejected")
+	}
+	bad := []string{"REPLACE_WITH_BOT_TOKEN", "synthetic-token-for-test ", "synthetic-token-for\ntest"}
+	for _, sep := range []string{"?", "#", "/", "%2F", "\\"} {
+		bad = append(bad, "synthetic-token-for"+sep+"tests")
+	}
+	for i, value := range bad {
+		values := validEnvironment()
+		values["TELEGRAM_BOT_TOKEN"] = value
+		if _, err := parseEnvironment(values); err != ErrInvalid {
+			t.Fatal("invalid token accepted or unsafe error", i)
+		}
+	}
+	for _, field := range []string{"PUBLIC_BASE_URL", "OAUTH_ISSUER", "OAUTH_JWKS_URL"} {
+		values := validEnvironment()
+		values[field] += "#"
+		if _, err := parseEnvironment(values); err != ErrInvalid {
+			t.Fatal("empty fragment accepted", field)
 		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 )
 
 const MaxInlineImageBytes = 128 * 1024
@@ -23,12 +24,21 @@ func DecodeInlineImage(encoded string) ([]byte, string, error) {
 	if len(data) > MaxInlineImageBytes {
 		return nil, "", Code("image_too_large")
 	}
-	config, format, err := image.DecodeConfig(bytes.NewReader(data))
+	mime, err := CheckPhoto(bytes.NewReader(data))
+	if err != nil {
+		return nil, "", err
+	}
+	return data, mime, nil
+}
+
+// CheckPhoto checks dimensions without decoding a potentially large raster.
+func CheckPhoto(r io.Reader) (string, error) {
+	config, format, err := image.DecodeConfig(r)
 	if err != nil || (format != "jpeg" && format != "png") {
-		return nil, "", Code("invalid_image_format")
+		return "", Code("invalid_image_format")
 	}
 	if config.Width <= 0 || config.Height <= 0 || config.Width > 10000 || config.Height > 10000 || config.Width+config.Height > 10000 || config.Width > 20*config.Height || config.Height > 20*config.Width {
-		return nil, "", Code("invalid_image_dimensions")
+		return "", Code("invalid_image_dimensions")
 	}
-	return data, "image/" + format, nil
+	return "image/" + format, nil
 }

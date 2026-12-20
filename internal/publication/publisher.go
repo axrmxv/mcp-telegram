@@ -32,16 +32,18 @@ type Sender interface {
 // Publisher owns accepted deliveries independently of individual MCP requests.
 // Call Close before closing its journal or HTTP client.
 type Publisher struct {
-	journal Journal
-	sender  Sender
-	limit   int
-	ctx     context.Context
-	cancel  context.CancelFunc
-	mu      sync.Mutex
-	closed  bool
-	workers sync.WaitGroup
-	serial  chan struct{}
-	wait    func(context.Context, time.Duration) error
+	targets  *Targets
+	journal  Journal
+	sender   Sender
+	limit    int
+	ctx      context.Context
+	cancel   context.CancelFunc
+	mu       sync.Mutex
+	closed   bool
+	workers  sync.WaitGroup
+	serial   chan struct{}
+	nextPart time.Time // protected by serial, including between digests
+	wait     func(context.Context, time.Duration) error
 }
 
 func NewPublisher(journal Journal, sender Sender, limit int) *Publisher {
@@ -51,6 +53,8 @@ func NewPublisher(journal Journal, sender Sender, limit int) *Publisher {
 		ctx: ctx, cancel: cancel, serial: make(chan struct{}, 1), wait: sleep,
 	}
 }
+
+func (p *Publisher) SetTargets(t *Targets) { p.targets = t }
 
 func (p *Publisher) Close() {
 	p.mu.Lock()
@@ -70,6 +74,9 @@ func (p *Publisher) Status(ctx context.Context, id string) (Snapshot, error) {
 func (p *Publisher) Publish(ctx context.Context, d Digest) (Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, err
+	}
+	if p.targets == nil && (d.TargetChatID != "" || d.MessageThreadID != 0) {
+		return Snapshot{}, Code("target_not_allowed")
 	}
 	if err := d.Validate(); err != nil {
 		return Snapshot{}, err
@@ -152,31 +159,54 @@ func (p *Publisher) deliver(id string) {
 	case <-p.ctx.Done():
 		return
 	}
+	ctx := p.ctx
+	if p.targets != nil {
+		status, err := p.journal.Status(ctx, id)
+		if err != nil {
+			return
+		}
+		route, err := p.targets.Check(status.ChatID, status.MessageThreadID)
+		if err != nil {
+			return
+		}
+		ctx = WithRoute(ctx, route)
+	}
 	parts, err := p.journal.Pending(p.ctx, id)
 	if err != nil {
 		return
 	}
 	for _, part := range parts {
-		if err := p.sendPart(id, part); err != nil {
+		if delay := time.Until(p.nextPart); delay > 0 {
+			if err := p.wait(p.ctx, delay); err != nil {
+				return
+			}
+		}
+		if err := p.sendPart(ctx, id, part); err != nil {
 			return
 		}
-		if err := p.wait(p.ctx, partInterval); err != nil {
-			return
-		}
+		p.nextPart = time.Now().Add(partInterval)
 	}
 }
 
-func (p *Publisher) sendPart(id string, part PendingPart) error {
+// Shutdown cancels delivery, but a response already received still belongs in
+// the journal. Keep the write bounded and release its timer before any retry.
+func (p *Publisher) finishPart(id string, number int, state PartState, messageID *int64, code *string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(p.ctx), journalTimeout)
+	defer cancel()
+	return p.journal.SetPart(ctx, id, number, state, messageID, code)
+}
+
+func (p *Publisher) sendPart(ctx context.Context, id string, part PendingPart) error {
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if err := p.journal.SetPart(p.ctx, id, part.Number, PartSending, nil, nil); err != nil {
 			return err
 		}
-		messageID, err := p.sender.Send(p.ctx, part.Text)
+		messageID, err := p.sender.Send(ctx, part.Text)
 		if err == nil {
-			return p.journal.SetPart(p.ctx, id, part.Number, PartSent, &messageID, nil)
+			return p.finishPart(id, part.Number, PartSent, &messageID, nil)
 		}
 		failure := classifyFailure(err)
-		if err := p.journal.SetPart(p.ctx, id, part.Number, failure.Outcome, nil, &failure.Code); err != nil {
+		if err := p.finishPart(id, part.Number, failure.Outcome, nil, &failure.Code); err != nil {
 			return err
 		}
 		if failure.Outcome != PartFailed || failure.RetryAfter == nil || *failure.RetryAfter < 0 || *failure.RetryAfter > 10*time.Second || attempt == maxAttempts-1 {

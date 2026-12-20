@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -45,7 +46,7 @@ func TestReviewEditMigrationPreservesActiveSessions(t *testing.T) {
 	}
 	// This is the deployed schema before instruction edits and rewrite jobs.
 	oldSchema := strings.Split(schema, "CREATE TABLE IF NOT EXISTS review_rewrites")[0]
-	oldSchema = strings.Replace(oldSchema, "'post','article','title','instruction'", "'post','article','title'", 1)
+	oldSchema = strings.Replace(oldSchema, "'post','instruction','image'", "'post','article','title'", 1)
 	if _, err = db.ExecContext(t.Context(), oldSchema); err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +59,7 @@ func TestReviewEditMigrationPreservesActiveSessions(t *testing.T) {
 	if err = old.DeliverReview(t.Context(), in.PublicationID, token, 40, false); err != nil {
 		t.Fatal(err)
 	}
-	e := approval.Edit{PublicationID: in.PublicationID, Token: token, Field: "article", PromptID: 41}
+	e := approval.Edit{PublicationID: in.PublicationID, Token: token, Field: "post", PromptID: 41}
 	if err = old.SaveEdit(t.Context(), 123, e); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +74,7 @@ func TestReviewEditMigrationPreservesActiveSessions(t *testing.T) {
 	if got, err := s.GetEdit(t.Context(), 123); err != nil || got != e {
 		t.Fatal("migration lost active edit", got, err)
 	}
-	if got, err := s.Review(t.Context(), in.PublicationID); err != nil || got.Request != in || got.State != "pending" || got.MessageID != 40 {
+	if got, err := s.Review(t.Context(), in.PublicationID); err != nil || !reflect.DeepEqual(got.Request, in) || got.State != "pending" || got.MessageID != 40 {
 		t.Fatal("migration altered review", got, err)
 	}
 	e.Field = "instruction"
@@ -123,13 +124,12 @@ func TestRewriteAppliesOneRevisionAndPreservesMCPIdentity(t *testing.T) {
 		t.Fatal("duplicate instruction was accepted", created, err)
 	}
 	updated := in
-	updated.Title = "Новый заголовок"
-	updated.ArticleText = "Статья после правки словами."
+
 	updated.Announcement = "Пост после правки словами 🤖"
 	newToken := strings.Repeat("b", 32)
 	d, err := s.ApplyRewrite(t.Context(), 123, e, 100, updated, newToken)
 	original, _ := json.Marshal(in)
-	if err != nil || d.Request != updated || d.Original != string(original) || d.State != "preparing" || d.Revision != 2 || d.MessageID != 0 || d.Token != newToken {
+	if err != nil || !reflect.DeepEqual(d.Request, updated) || d.Original != string(original) || d.State != "preparing" || d.Revision != 2 || d.MessageID != 0 || d.Token != newToken {
 		t.Fatal("wrong rewritten draft", d, err)
 	}
 	requireRewriteState(t, s, 123, 100, "applied")
@@ -139,7 +139,7 @@ func TestRewriteAppliesOneRevisionAndPreservesMCPIdentity(t *testing.T) {
 	if _, err = s.ReviewByToken(t.Context(), e.Token); !errors.Is(err, publication.Code("publication_not_found")) {
 		t.Fatal("stale approval token survived", err)
 	}
-	if retry, created, err := s.CreateReview(t.Context(), in, 123, strings.Repeat("c", 32)); err != nil || created || retry.Request != updated || retry.Revision != 2 {
+	if retry, created, err := s.CreateReview(t.Context(), in, 123, strings.Repeat("c", 32)); err != nil || created || !reflect.DeepEqual(retry.Request, updated) || retry.Revision != 2 {
 		t.Fatal("original MCP retry overwrote rewritten text", retry, created, err)
 	}
 	if _, err = s.ApplyRewrite(t.Context(), 123, e, 100, in, strings.Repeat("d", 32)); !errors.Is(err, publication.Code("review_changed")) {
@@ -208,16 +208,43 @@ func TestRewriteRejectsMismatchedSessionAndInvalidOutput(t *testing.T) {
 		t.Fatal("model changed publication ID", err)
 	}
 	invalid := in
-	invalid.ArticleText = ""
+	invalid.Announcement = ""
 	if _, err := s.ApplyRewrite(t.Context(), 123, e, 100, invalid, strings.Repeat("b", 32)); err == nil {
 		t.Fatal("invalid model output applied")
 	}
 	requireRewriteState(t, s, 123, 100, "running")
-	if d, err := s.Review(t.Context(), in.PublicationID); err != nil || d.Request != in || d.Revision != 1 || d.State != "pending" {
+	if d, err := s.Review(t.Context(), in.PublicationID); err != nil || !reflect.DeepEqual(d.Request, in) || d.Revision != 1 || d.State != "pending" {
 		t.Fatal("rejected rewrite mutated draft", d, err)
 	}
 	if got, err := s.GetEdit(t.Context(), 123); err != nil || got != e {
 		t.Fatal("rejected rewrite consumed session", got, err)
+	}
+}
+
+func TestOneOffRewriteRechecksQueueAndExplicitSelection(t *testing.T) {
+	s := testStore(t)
+	in, prompt := rewriteEdit(t, s, 123, "rewrite:one", strings.Repeat("a", 32))
+	oneOff := prompt
+	oneOff.PromptID = 0
+	if started, err := s.BeginRewrite(t.Context(), 123, oneOff, 100); started || !errors.Is(err, publication.Code("review_changed")) {
+		t.Fatal("ignored explicit selection", started, err)
+	}
+	if err := s.CancelEdit(t.Context(), 123); err != nil {
+		t.Fatal(err)
+	}
+	if started, err := s.BeginRewrite(t.Context(), 123, oneOff, 100); !started || err != nil {
+		t.Fatal(started, err)
+	}
+	other := in
+	other.PublicationID = "rewrite:two"
+	if _, _, err := s.CreateReview(t.Context(), other, 123, strings.Repeat("b", 32)); err != nil {
+		t.Fatal(err)
+	}
+	if started, err := s.BeginRewrite(t.Context(), 123, oneOff, 101); started || !errors.Is(err, publication.Code("review_changed")) {
+		t.Fatal("ambiguous request reached model", started, err)
+	}
+	if _, err := s.ApplyRewrite(t.Context(), 123, oneOff, 100, in, strings.Repeat("c", 32)); !errors.Is(err, publication.Code("review_changed")) {
+		t.Fatal("applied implicit rewrite after queue changed", err)
 	}
 }
 
@@ -261,7 +288,7 @@ func TestRewriteCannotApplyAfterDecisionOrSessionChange(t *testing.T) {
 				t.Fatal("late rewrite applied", err)
 			}
 			after, err := s.Review(t.Context(), in.PublicationID)
-			if err != nil || after != before {
+			if err != nil || !reflect.DeepEqual(after, before) {
 				t.Fatal("late rewrite changed revision or decision", before, after, err)
 			}
 			if created, err := s.BeginRewrite(t.Context(), 123, e, 101); created || !errors.Is(err, publication.Code("review_changed")) {

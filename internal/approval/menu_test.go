@@ -2,6 +2,7 @@ package approval_test
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -22,14 +23,14 @@ func TestLegacyKeyboardNavigationDuringEditDoesNotChangeDraft(t *testing.T) {
 				t.Fatal(err)
 			}
 			handle(t, f.service, editorMessage(label, edit.PromptID))
-			if got := f.draft(t, d.Request.PublicationID); got != d {
+			if got := f.draft(t, d.Request.PublicationID); !reflect.DeepEqual(got, d) {
 				t.Fatal("menu button was used as edit input", got)
 			}
 			_, err = f.store.GetEdit(t.Context(), reviewEditor)
 			if label == approval.MenuCancel && !errors.Is(err, publication.Code("edit_not_started")) {
 				t.Fatal("cancel button did not cancel edit", err)
 			}
-			f.public.calls(t, 1, 0)
+			f.public.calls(t, 0)
 		})
 	}
 }
@@ -98,10 +99,10 @@ func TestInlineMenuNavigatesInPlaceAndPreservesEdit(t *testing.T) {
 	if _, err = f.store.GetEdit(t.Context(), reviewEditor); !errors.Is(err, publication.Code("edit_not_started")) {
 		t.Fatal("inline cancellation did not clear the edit", err)
 	}
-	if got := f.draft(t, d.Request.PublicationID); got != d || r.count() != 0 {
+	if got := f.draft(t, d.Request.PublicationID); !reflect.DeepEqual(got, d) || r.count() != 0 {
 		t.Fatal("navigation changed the draft or invoked a text model")
 	}
-	f.public.calls(t, 1, 0)
+	f.public.calls(t, 0)
 }
 
 func TestOpeningMenuFromReviewKeepsDecisionButtons(t *testing.T) {
@@ -116,7 +117,7 @@ func TestOpeningMenuFromReviewKeepsDecisionButtons(t *testing.T) {
 		t.Fatal("menu was not opened")
 	}
 	handle(t, f.service, callback(d, "approve"))
-	f.public.calls(t, 1, 1)
+	f.public.calls(t, 1)
 }
 
 func TestInlineMenuAndGlobalCommandsRequirePrivateEditor(t *testing.T) {
@@ -151,7 +152,7 @@ func TestInlineMenuAndGlobalCommandsRequirePrivateEditor(t *testing.T) {
 			if got, err := f.store.GetEdit(t.Context(), reviewEditor); err != nil || got != edit || f.bot.sent() != before || len(f.bot.edits) != 0 {
 				t.Fatal("unauthorized menu access changed state", got, err)
 			}
-			f.public.calls(t, 1, 0)
+			f.public.calls(t, 0)
 		})
 	}
 }
@@ -162,14 +163,14 @@ func TestStartRemovesLegacyKeyboardBeforeShowingInlineMenu(t *testing.T) {
 	if len(f.bot.messages) != 2 || len(f.bot.messages[0].buttons) != 0 || f.bot.messages[0].forceReply || !hasMenuAction(f.bot.messages[1], "menu:pending") {
 		t.Fatal("start did not reset the old keyboard and open inline navigation")
 	}
-	f.public.calls(t, 0, 0)
+	f.public.calls(t, 0)
 }
 
 func TestReviewEditLabelsAndPhotoPrompt(t *testing.T) {
 	f := fixture(t)
 	d := f.submit(t, reviewInput())
 	control := f.bot.messages[len(f.bot.messages)-1]
-	want := map[string]string{"post": "Изменить пост", "article": "Изменить статью", "title": "Изменить заголовок", "image": "Изменить картинку"}
+	want := map[string]string{"post": "Изменить пост", "image": "Изменить картинку"}
 	for _, row := range control.buttons {
 		for _, button := range row {
 			action, _, _ := strings.Cut(button.Data, ":")

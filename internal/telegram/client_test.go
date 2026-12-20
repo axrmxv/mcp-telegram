@@ -24,26 +24,50 @@ func response(status int, body string) *http.Response {
 const testToken = "synthetic-token-for-local-tests"
 const testChannel = "-100123456"
 
-func TestAnnouncementLinksOnlyFinalCaptionInUTF16(t *testing.T) {
-	const pageURL = "https://telegra.ph/AI-Agents-11-29"
-	// The first part has 2 + 1 + 13 + 1 + 2 + 2 UTF-16 units.
-	const text = "🧠 Читать статью 🤖\n\nЧитать статью"
+func TestSendRequiresConfigurationAndDoesNotFollowRedirects(t *testing.T) {
+	calls := 0
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.Host != "api.telegram.org" {
+			t.Fatal("followed redirect")
+		}
+		resp := response(http.StatusTemporaryRedirect, "")
+		resp.Header.Set("Location", "https://other.example/send")
+		return resp, nil
+	})}
+	for _, c := range []*Client{New(client, "", testChannel), New(client, testToken, "")} {
+		_, err := c.Send(t.Context(), "post")
+		var failure *publication.SendFailure
+		if !errors.As(err, &failure) || failure.Outcome != publication.PartFailed || calls != 0 {
+			t.Fatal(err, calls)
+		}
+	}
+	_, err := New(client, testToken, testChannel).Send(t.Context(), "post")
+	var failure *publication.SendFailure
+	if !errors.As(err, &failure) || failure.Outcome != publication.PartUnknown || calls != 1 || client.CheckRedirect != nil {
+		t.Fatal(err, calls)
+	}
+}
+
+func TestPlainAnnouncement(t *testing.T) {
+	const text = "🧠 Пост 🤖"
 	calls := 0
 	client := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		calls++
-		var payload sendMessageRequest
+		var payload struct {
+			ChatID   string `json:"chat_id"`
+			Text     string
+			Entities json.RawMessage
+		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			t.Fatal(err)
 		}
-		if r.Method != "POST" || r.URL.Path != "/bot"+testToken+"/sendMessage" || payload.ChatID != testChannel || payload.Text != text || len(payload.Entities) != 1 {
+		if r.Method != "POST" || r.URL.Path != "/bot"+testToken+"/sendMessage" || payload.ChatID != testChannel || payload.Text != text || payload.Entities != nil {
 			t.Fatal("unexpected announcement request")
-		}
-		if e := payload.Entities[0]; e.Type != "text_link" || e.Offset != 21 || e.Length != 13 || e.URL != pageURL {
-			t.Fatalf("incorrect link entity: %+v", e)
 		}
 		return response(200, `{"ok":true,"result":{"message_id":18,"chat":{"id":-100123456,"type":"channel"}}}`), nil
 	})}, testToken, testChannel)
-	id, err := client.SendAnnouncement(context.Background(), text, pageURL, "")
+	id, err := client.SendAnnouncement(context.Background(), text, "")
 	if id != 18 || err != nil || calls != 1 {
 		t.Fatal(id, err, calls)
 	}

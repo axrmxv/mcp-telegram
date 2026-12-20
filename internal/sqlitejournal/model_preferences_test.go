@@ -2,6 +2,7 @@ package sqlitejournal
 
 import (
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -97,7 +98,7 @@ func TestSelectingModelDoesNotAlterReviewOrStartRewrite(t *testing.T) {
 				t.Fatal(err)
 			}
 			after, err := s.Review(t.Context(), in.PublicationID)
-			if err != nil || after != before {
+			if err != nil || !reflect.DeepEqual(after, before) {
 				t.Fatal("model selection changed draft or decision", before, after, err)
 			}
 			if !approve {
@@ -139,7 +140,7 @@ func TestEditorModelsTableIsAddedToExistingDatabase(t *testing.T) {
 	if got, err := s.GetEdit(t.Context(), 123); err != nil || got != edit {
 		t.Fatal("upgrade changed edit session", got, err)
 	}
-	if draft, err := s.Review(t.Context(), in.PublicationID); err != nil || draft.Request != in || draft.Revision != 1 || draft.State != "pending" {
+	if draft, err := s.Review(t.Context(), in.PublicationID); err != nil || !reflect.DeepEqual(draft.Request, in) || draft.Revision != 1 || draft.State != "pending" {
 		t.Fatal("upgrade changed pending draft", draft, err)
 	}
 }

@@ -25,13 +25,9 @@ func (s *Service) unpromptedRewrite(ctx context.Context, m *Message) error {
 		return err
 	}
 	d := drafts[0]
-	edit := Edit{PublicationID: d.Request.PublicationID, Token: d.Token, Field: "instruction", PromptID: m.ID}
-	if err = s.journal.SaveEdit(ctx, s.editor, edit); err != nil {
-		if errors.Is(err, publication.Code("review_changed")) {
-			return s.rewriteChanged(ctx)
-		}
-		return err
-	}
+	// An inferred choice applies only to this message. A later instruction
+	// must check the queue again, even after a failure or a restart.
+	edit := Edit{PublicationID: d.Request.PublicationID, Token: d.Token, Field: "instruction"}
 	return s.rewrite(ctx, m, edit)
 }
 
@@ -53,7 +49,7 @@ func (s *Service) rewrite(ctx context.Context, m *Message, edit Edit) error {
 	if err != nil {
 		return err
 	}
-	if d.Editor != s.editor || d.Token != edit.Token || d.State != "pending" {
+	if d.Editor != s.editor || d.Token != edit.Token || d.State != "pending" || !d.Request.EditableText() {
 		return s.rewriteChanged(ctx)
 	}
 	started, err := s.journal.BeginRewrite(ctx, s.editor, edit, m.ID)
@@ -77,22 +73,24 @@ func (s *Service) rewrite(ctx context.Context, m *Message, edit Edit) error {
 	work, cancel := context.WithTimeout(ctx, time.Minute)
 	result, err := model.Rewriter.Rewrite(work, d.Request.ArticleInput, instruction)
 	cancel()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err != nil {
 		return s.rewriteFailed(ctx, m.ID, publication.SafeError(err))
 	}
-	if ctx.Err() != nil {
-		return s.rewriteFailed(ctx, m.ID, "ai_cancelled")
+	// Retain the route and every non-text field. Explicit entity offsets belong to the old revision.
+	if result.Announcement == d.Request.Announcement {
+		return s.rewriteFailed(ctx, m.ID, "ai_no_changes")
 	}
-	// Text models cannot add, replace or remove the reviewed picture.
-	result.ImageURL = d.Request.ImageURL
-	result.ImageBase64 = d.Request.ImageBase64
-	result.ImageFileID = d.Request.ImageFileID
+	updatedText := result.Announcement
+	result = d.Request.ArticleInput
+	result.Announcement = updatedText
+	result.Entities = nil
 	if _, err = publication.PreviewArticle(result); err != nil {
 		return s.rewriteFailed(ctx, m.ID, "ai_invalid_output")
 	}
-	if result == d.Request.ArticleInput {
-		return s.rewriteFailed(ctx, m.ID, "ai_no_changes")
-	}
+
 	input := d.Request
 	input.ArticleInput = result
 	updated, err := s.journal.ApplyRewrite(ctx, s.editor, edit, m.ID, input, newToken())
@@ -105,7 +103,7 @@ func (s *Service) rewrite(ctx context.Context, m *Message, edit Edit) error {
 	if err != nil {
 		return err
 	}
-	_ = s.bot.Edit(ctx, d.MessageID, "Версия заменена после правки. Используйте новые кнопки согласования.\n"+d.Request.Title)
+	_ = s.bot.Edit(ctx, d.MessageID, "Версия заменена после правки. Используйте новые кнопки согласования.\n"+d.Request.PublicationID)
 	return s.deliver(ctx, updated)
 }
 
@@ -115,7 +113,9 @@ func (s *Service) rewriteChanged(ctx context.Context) error {
 }
 
 func (s *Service) failRewrite(ctx context.Context, messageID int64, code string) error {
-	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	// On server shutdown leave the claim running. Recovery marks it interrupted
+	// so a replay can notify the editor without invoking the model again.
+	save, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	return s.journal.FailRewrite(save, s.editor, messageID, code)
 }

@@ -12,6 +12,57 @@ import (
 	appconfig "mcp-telegram/internal/config"
 )
 
+func TestOnlyAuthorizedRequestsConsumeQuota(t *testing.T) {
+	key, jwks := signer(t)
+	v := NewVerifier(config(), &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return response(200, jwks), nil
+	})})
+	for _, mode := range []appconfig.AuthMode{appconfig.AuthBearer, appconfig.AuthOAuth} {
+		t.Run(string(mode), func(t *testing.T) {
+			c := serverConfig()
+			c.AuthMode = mode
+			c.CallsPerMinute = 1
+			c.BearerToken = strings.Repeat("a", 64)
+			h := Handler(c, nil, nil, v.Verify)
+			call := func(token string, want int) {
+				t.Helper()
+				w := rpc(t, h, token, "tools/list", map[string]any{})
+				if w.Code != want {
+					t.Fatalf("got %d, want %d", w.Code, want)
+				}
+				if want == 429 && w.Header().Get("Retry-After") == "" {
+					t.Fatal("missing retry interval")
+				}
+			}
+			call("invalid", 401)
+			token := c.BearerToken
+			if mode == appconfig.AuthOAuth {
+				wrongScope := claims()
+				wrongScope["scope"] = "read"
+				call(sign(t, key, wrongScope), 403)
+				token = sign(t, key, claims())
+			}
+			call(token, 200)
+			call("invalid", 401)
+			call(token, 429)
+		})
+	}
+}
+
+func TestMissingHandlerConfigurationFailsClosed(t *testing.T) {
+	c := serverConfig()
+	c.AuthMode = appconfig.AuthBearer
+	c.BaseURL = "https://["
+	h := Handler(c, nil, nil, nil)
+	for _, path := range []string{"/mcp", "/healthz"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "http://localhost"+path, nil))
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatal(path, w.Code)
+		}
+	}
+}
+
 func TestStreamableHTTPContract(t *testing.T) {
 	key, jwks := signer(t)
 	token := sign(t, key, claims())
@@ -57,14 +108,14 @@ func TestStreamableHTTPContract(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 	for _, tool := range listing.Result.Tools {
-		if tool.Name == "publish_digest" && (tool.Annotations.ReadOnlyHint || len(tool.InputSchema.Properties) != 3 || tool.Meta["securitySchemes"] == nil) {
+		if tool.Name == "publish_digest" && (tool.Annotations.ReadOnlyHint || len(tool.InputSchema.Properties) != 5 || tool.InputSchema.Properties["message_thread_id"] == nil || tool.InputSchema.Properties["target_chat_id"] == nil || tool.Meta["securitySchemes"] == nil) {
 			t.Fatal(w.Body.String())
 		}
 		if tool.Name == "publish_publication" {
 			if tool.Annotations.ReadOnlyHint || tool.Annotations.OpenWorldHint == nil || !*tool.Annotations.OpenWorldHint || tool.Meta["securitySchemes"] == nil {
 				t.Fatal("invalid article publishing metadata", w.Body.String())
 			}
-			if len(tool.InputSchema.Properties) != 7 || tool.InputSchema.Properties["publication_id"] == nil || tool.OutputSchema.Properties["message_id"] == nil {
+			if tool.InputSchema.Properties["target_chat_id"] == nil || tool.InputSchema.Properties["message_thread_id"] == nil || tool.InputSchema.Properties["media"] == nil || tool.InputSchema.Properties["publication_id"] == nil || tool.OutputSchema.Properties["message_id"] == nil {
 				t.Fatal("invalid article publishing schemas", w.Body.String())
 			}
 		}
@@ -72,7 +123,7 @@ func TestStreamableHTTPContract(t *testing.T) {
 			if !tool.Annotations.ReadOnlyHint || tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint || tool.Meta["securitySchemes"] == nil {
 				t.Fatal("invalid preview metadata", w.Body.String())
 			}
-			if len(tool.InputSchema.Properties) != 6 || len(tool.OutputSchema.Properties) != 6 || tool.OutputSchema.Properties["chat_id"] == nil {
+			if tool.InputSchema.Properties["target_chat_id"] == nil || tool.InputSchema.Properties["message_thread_id"] == nil || tool.InputSchema.Properties["media"] == nil || tool.OutputSchema.Properties["target_chat_id"] == nil || tool.OutputSchema.Properties["message_thread_id"] == nil || tool.OutputSchema.Properties["chat_id"] == nil {
 				t.Fatal("invalid preview schemas", w.Body.String())
 			}
 		}
@@ -127,8 +178,6 @@ func TestPreviewPublicationOverMCP(t *testing.T) {
 	// No publisher, journal, or network client is available to this handler.
 	h := Handler(c, nil, nil, nil)
 	args := map[string]string{
-		"title":        "Как выбрать LLM",
-		"article_text": "Проверяем вызовы инструментов.\n\nСравниваем задержку.",
 		"announcement": "Тестируем AI-агента 🤖",
 	}
 	call := func(token string) *httptest.ResponseRecorder {
@@ -149,9 +198,8 @@ func TestPreviewPublicationOverMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]any{
-		"title": args["title"], "chat_id": c.Channel,
-		"paragraphs":   []any{"Проверяем вызовы инструментов.", "Сравниваем задержку."},
-		"announcement": args["announcement"] + "\n\nЧитать статью",
+		"chat_id":      c.Channel,
+		"announcement": args["announcement"],
 	}
 	if w.Code != http.StatusOK || !reflect.DeepEqual(envelope.Result.StructuredContent, want) {
 		t.Fatalf("unexpected preview: %d %s", w.Code, w.Body)
@@ -166,8 +214,8 @@ func TestPreviewPublicationOverMCP(t *testing.T) {
 		t.Fatal("caller-selected channel accepted", w.Body.String())
 	}
 	delete(args, "chat_id")
-	args["title"] = " "
-	if w := call(c.BearerToken); !strings.Contains(w.Body.String(), `"isError":true`) || !strings.Contains(w.Body.String(), "invalid_article_title") || strings.Contains(w.Body.String(), "Проверяем вызовы") {
+	args["announcement"] = " "
+	if w := call(c.BearerToken); !strings.Contains(w.Body.String(), `"isError":true`) || !strings.Contains(w.Body.String(), "invalid_announcement") || strings.Contains(w.Body.String(), "Проверяем вызовы") {
 		t.Fatal("invalid article preview", w.Body.String())
 	}
 }

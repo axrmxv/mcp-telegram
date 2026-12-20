@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"mcp-telegram/internal/publication"
 	"mcp-telegram/internal/texteditor"
 
 	"github.com/joho/godotenv"
@@ -26,16 +27,18 @@ const (
 )
 
 var (
-	channelPattern = regexp.MustCompile(`^-100[0-9]+$`)
-	scopePattern   = regexp.MustCompile(`^[A-Za-z0-9:_-]+$`)
-	bearerPattern  = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
-	keyEnvPattern  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	sourcePattern  = regexp.MustCompile(`^(chat|channel):[1-9][0-9]{0,15}$`)
+	botTokenPattern = regexp.MustCompile(`^[A-Za-z0-9:_-]{20,}$`)
+	channelPattern  = regexp.MustCompile(`^-100[0-9]+$`)
+	scopePattern    = regexp.MustCompile(`^[A-Za-z0-9:_-]+$`)
+	bearerPattern   = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
+	keyEnvPattern   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	sourcePattern   = regexp.MustCompile(`^(chat|channel):[1-9][0-9]{0,15}$`)
 )
 
 type Config struct {
+	Options
+	Targets             *publication.Targets
 	BotToken            string
-	TelegraphToken      string
 	Channel             string
 	Database            string
 	BaseURL             string
@@ -59,13 +62,23 @@ type Config struct {
 
 // An empty source set keeps both the user session and MCP tools disabled.
 type Reader struct {
-	Browser string
-	Sources SourceSet
+	AllowPhone, AllowDM, AllowBots, AllowServiceMessages, AllowGlobalSearch, AllowMembers bool
+	ResponseMaxBytes                                                                      int
+	MaxFileBytes                                                                          int64
+	Browser                                                                               string
+	Sources                                                                               SourceSet
 }
 
 type SourceSet map[string]bool
 
+func (r Reader) ValidBrowser() bool {
+	return r.Browser == "msedge" || r.Browser == "chrome" || r.Browser == "chromium"
+}
+
 func (s SourceSet) Allows(id string) bool {
+	if dmPattern.MatchString(id) {
+		return id != "user:777000" && s[id]
+	}
 	return sourcePattern.MatchString(id) && (s["*"] || s[id])
 }
 
@@ -94,21 +107,23 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 		return fallback
 	}
 	c := Config{
-		BotToken:       env("TELEGRAM_BOT_TOKEN", ""),
-		TelegraphToken: env("TELEGRAPH_ACCESS_TOKEN", ""),
-		Channel:        env("TELEGRAM_CHANNEL_ID", ""),
-		Database:       env("DATABASE_PATH", "data/publications.sqlite3"),
-		BaseURL:        strings.TrimSuffix(env("PUBLIC_BASE_URL", ""), "/"),
-		AuthMode:       AuthMode(env("AUTH_MODE", string(AuthOAuth))),
-		BearerToken:    env("MCP_BEARER_TOKEN", ""),
-		Issuer:         env("OAUTH_ISSUER", ""),
-		JWKSURL:        env("OAUTH_JWKS_URL", ""),
-		Subject:        env("OAUTH_ALLOWED_SUBJECT", ""),
-		Scope:          env("OAUTH_SCOPE", "digest:publish"),
-		OpenAIAPIKey:   env("OPENAI_API_KEY", ""),
-		OpenAIModel:    env("OPENAI_MODEL", "gpt-5-mini"),
+		BotToken:     env("TELEGRAM_BOT_TOKEN", ""),
+		Channel:      env("TELEGRAM_CHANNEL_ID", ""),
+		Database:     env("DATABASE_PATH", "data/publications.sqlite3"),
+		BaseURL:      strings.TrimSuffix(env("PUBLIC_BASE_URL", ""), "/"),
+		AuthMode:     AuthMode(env("AUTH_MODE", string(AuthOAuth))),
+		BearerToken:  env("MCP_BEARER_TOKEN", ""),
+		Issuer:       env("OAUTH_ISSUER", ""),
+		JWKSURL:      env("OAUTH_JWKS_URL", ""),
+		Subject:      env("OAUTH_ALLOWED_SUBJECT", ""),
+		Scope:        env("OAUTH_SCOPE", "digest:publish"),
+		OpenAIAPIKey: env("OPENAI_API_KEY", ""),
+		OpenAIModel:  env("OPENAI_MODEL", "gpt-5-mini"),
 	}
 	var err error
+	if err = c.loadOptions(env); err != nil {
+		return Config{}, ErrInvalid
+	}
 	if raw := env("TELEGRAM_READER_SOURCES", ""); raw != "" {
 		c.Reader.Browser = env("TELEGRAM_WEB_BROWSER", "msedge")
 		c.Reader.Sources = make(SourceSet)
@@ -148,10 +163,13 @@ func parse(lookup func(string) (string, bool)) (Config, error) {
 
 func (c Config) Validate() error {
 	if len(c.Reader.Sources) > 0 {
-		if c.Reader.Browser != "chrome" && c.Reader.Browser != "msedge" {
+		if !c.Reader.ValidBrowser() {
 			return ErrInvalid
 		}
 		for id := range c.Reader.Sources {
+			if c.Reader.AllowDM && dmPattern.MatchString(id) && id != "user:777000" {
+				continue
+			}
 			if id == "*" && len(c.Reader.Sources) == 1 {
 				continue
 			}
@@ -168,7 +186,10 @@ func (c Config) Validate() error {
 	if c.ApprovalRequired && c.ReviewerID <= 0 {
 		return ErrInvalid
 	}
-	if len(c.BotToken) < 20 || !channelPattern.MatchString(c.Channel) || c.Database == "" {
+	if !botTokenPattern.MatchString(c.BotToken) || strings.HasPrefix(c.BotToken, "REPLACE_WITH_") {
+		return ErrInvalid
+	}
+	if (c.Targets == nil && !channelPattern.MatchString(c.Channel)) || c.Database == "" {
 		return ErrInvalid
 	}
 	if c.CallsPerMinute < 1 || c.CallsPerMinute > 600 || c.PublicationsPerHour < 1 || c.PublicationsPerHour > 100 {
@@ -176,19 +197,19 @@ func (c Config) Validate() error {
 	}
 	switch c.AuthMode {
 	case AuthOAuth:
-		if c.Subject == "" || !scopePattern.MatchString(c.Scope) || !validHTTPSURL(c.Issuer) || !validHTTPSURL(c.JWKSURL) {
+		if (c.Subject == "" && len(c.Access.Subjects) == 0) || !scopePattern.MatchString(c.Scope) || !validHTTPSURL(c.Issuer) || !validHTTPSURL(c.JWKSURL) {
 			return ErrInvalid
 		}
 	case AuthBearer:
 		// Require a separately generated secret, never the Telegram bot token.
-		if len(c.BearerToken) < 32 || len(c.BearerToken) > 512 || !bearerPattern.MatchString(c.BearerToken) || c.BearerToken == c.BotToken {
+		if !c.Access.Split && !c.validToken(c.BearerToken) {
 			return ErrInvalid
 		}
 	default:
 		return ErrInvalid
 	}
 	u, err := url.Parse(c.BaseURL)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Path != "" || u.Opaque != "" {
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(c.BaseURL, "#") || u.Path != "" || u.Opaque != "" {
 		return ErrInvalid
 	}
 	localHTTP := c.AuthMode == AuthBearer && u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost" || u.Hostname() == "::1")
@@ -276,5 +297,5 @@ func (c Config) validateAIModels() error {
 
 func validHTTPSURL(value string) bool {
 	u, err := url.Parse(value)
-	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == ""
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && !u.ForceQuery && !strings.Contains(value, "#")
 }

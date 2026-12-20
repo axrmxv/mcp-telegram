@@ -7,20 +7,23 @@ import (
 )
 
 type Draft struct {
-	Request     publication.ArticleRequest
-	Original    string
-	Editor      int64
-	Token       string
-	State       string
-	Revision    int
-	MessageID   int64
-	Finished    bool
-	ImageFileID string
+	ChatID          string
+	MessageThreadID int64
+	Request         publication.ArticleRequest
+	Original        string
+	Editor          int64
+	Token           string
+	State           string
+	Revision        int
+	MessageID       int64
+	Finished        bool
+	ImageFileID     string
 }
 
 type Edit struct {
 	PublicationID, Token, Field string
-	PromptID                    int64
+	// Zero for a one-off instruction without a bot prompt or saved edit session.
+	PromptID int64
 }
 type Button struct {
 	Text string `json:"text"`
@@ -118,7 +121,7 @@ type Publisher interface {
 	ArticleStatus(context.Context, string) (publication.ArticleStatus, error)
 }
 type Bot interface {
-	SendPost(context.Context, string, string, string) (string, error)
+	SendPost(context.Context, string, string) (string, error)
 	Send(context.Context, string, [][]Button, bool) (int64, error)
 	Edit(context.Context, int64, string) error
 	EditMenu(context.Context, int64, string, [][]Button) error

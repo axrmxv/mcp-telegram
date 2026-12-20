@@ -191,6 +191,53 @@ func TestShutdownAndClosedPublisher(t *testing.T) {
 	checkCode(t, err, "publication_not_found")
 }
 
+func TestShutdownRecordsSendOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		id     int64
+		err    error
+		status publication.State
+		state  publication.PartState
+		code   string
+	}{
+		{"confirmed", 17, nil, publication.Published, publication.PartSent, ""},
+		{"rejected", 0, &publication.SendFailure{Outcome: publication.PartFailed, Code: "telegram_rejected_403"}, publication.Failed, publication.PartFailed, "telegram_rejected_403"},
+		{"uncertain", 0, context.Canceled, publication.Unknown, publication.PartUnknown, "transport_outcome_unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testStore(t)
+			entered := make(chan struct{})
+			p := publisher(t, s, func(ctx context.Context, _ string) (int64, error) {
+				close(entered)
+				<-ctx.Done()
+				return tc.id, tc.err
+			})
+			done := make(chan error, 1)
+			go func() { _, err := p.Publish(t.Context(), digest()); done <- err }()
+			select {
+			case <-entered:
+			case err := <-done:
+				t.Fatal("delivery did not start", err)
+			}
+			p.Close()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			part := mustStatus(t, s, digest().PublicationID, tc.status).Parts[0]
+			if part.State != tc.state || part.Attempts != 1 {
+				t.Fatal(part)
+			}
+			if tc.id != 0 {
+				if part.MessageID == nil || *part.MessageID != tc.id || part.Error != nil {
+					t.Fatal("missing send receipt", part)
+				}
+			} else if part.MessageID != nil || part.Error == nil || *part.Error != tc.code {
+				t.Fatal("missing failure reason", part)
+			}
+		})
+	}
+}
+
 func TestJournalFailureAfterSend(t *testing.T) {
 	s := testStore(t)
 	p := publisher(t, s, func(context.Context, string) (int64, error) {

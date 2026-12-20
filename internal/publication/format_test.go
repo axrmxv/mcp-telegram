@@ -7,7 +7,7 @@ import (
 )
 
 func digest() Digest {
-	return Digest{"edition:2026-10-02", "2026-10-02", "Дайджест\nhttps://go.dev/"}
+	return Digest{PublicationID: "edition:2026-10-02", PublicationDate: "2026-10-02", Text: "Дайджест\nhttps://go.dev/"}
 }
 
 func checkCode(t *testing.T, err error, want string) {

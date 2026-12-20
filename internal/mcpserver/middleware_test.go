@@ -11,7 +11,7 @@ func TestRequestLimits(t *testing.T) {
 	c := serverConfig()
 	c.CallsPerMinute = 2
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) })
-	h := limits(c, next)
+	h := requestLimits(c, limitCalls(c.CallsPerMinute, next))
 	for _, bad := range []struct{ host, origin string }{{"evil.example", ""}, {"bridge.example.com", "https://evil.example"}} {
 		r := httptest.NewRequest("POST", "https://"+bad.host+"/mcp", nil)
 		r.Header.Set("Origin", bad.origin)
@@ -32,7 +32,7 @@ func TestRequestLimits(t *testing.T) {
 			t.Fatal(w.Code)
 		}
 	}
-	h = limits(serverConfig(), next)
+	h = requestLimits(serverConfig(), next)
 	r := httptest.NewRequest("POST", c.BaseURL+"/mcp", strings.NewReader(strings.Repeat("x", MaxBodyBytes+1)))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)

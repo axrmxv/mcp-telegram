@@ -34,7 +34,7 @@ func (s *Service) showMenu(ctx context.Context, action string, messageID int64) 
 	case "help":
 		text = helpText
 		if s.rewriter != nil {
-			text += "\n\nПравки словами:\n• Нажмите кнопку у черновика и опишите изменения.\n• Если черновик один, можно просто написать «сократи пост» или «добавь абзац в статью».\n• Проверьте и согласуйте подготовленную версию.\n\nКнопки «Изменить» принимают полный готовый текст."
+			text += "\n\nПравки словами:\n• Нажмите кнопку у черновика и опишите изменения.\n• Если черновик один, можно просто написать «сократи пост» или «сохрани только главные выводы».\n• Проверьте и согласуйте подготовленную версию.\n\nКнопки «Изменить» принимают полный готовый текст."
 		}
 		buttons = backToMenuButtons()
 	case "cancel":
@@ -58,7 +58,7 @@ func (s *Service) showMenu(ctx context.Context, action string, messageID int64) 
 				text += "\n\nВыберите черновик:"
 			}
 			for _, d := range drafts {
-				title := []rune(d.Request.Title)
+				title := []rune(strings.Join(strings.Fields(d.Request.Announcement), " "))
 				if len(title) > 45 {
 					title = title[:45]
 				}

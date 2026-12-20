@@ -1,0 +1,518 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Как работает mcp-telegram · Схемы проекта</title>
+<style>
+:root{
+  color-scheme:light; --bg:#f4f6fa; --paper:#fff; --ink:#14213a; --muted:#536581;
+  --line:#dce3ed; --dots:#dce5f1; --map:#f9fbfe; --blue:#195cd7; --route:#4a82e4;
+  --violet:#7646ce; --teal:#007f76; --orange:#b75312; --slate:#506482; --wire:#8293ac;
+  --shadow:0 3px 6px #19345209,0 1px 2px #19345208; --mono:Consolas,"Liberation Mono",monospace;
+}
+:root[data-theme="dark"]{
+  color-scheme:dark; --bg:#101622; --paper:#192336; --ink:#edf3ff; --muted:#acbcd4;
+  --line:#33435b; --dots:#293850; --map:#121c2c; --blue:#83b2ff; --route:#609bfa;
+  --violet:#c3a1ff; --teal:#58d4bd; --orange:#ffb277; --slate:#c0cfe4; --wire:#8695b2;
+  --shadow:0 3px 5px #0002;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Segoe UI",Arial,sans-serif}
+h1,h2,h3,p{margin:0}
+button,a{color:inherit;font:inherit}
+button{border:0;background:none;cursor:pointer;padding:0}
+:focus-visible{outline:3px solid var(--orange);outline-offset:3px}
+svg{display:block;flex:none}
+.icon{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.wrap{width:min(1216px,93%);margin:auto}
+header{background:var(--paper);border-bottom:1px solid var(--line)}
+.bar,.brand,.tools,.tabs,.legend,.foot,.title-line,.detail-title,.more,.mode,.walk,.row,.pill,.hint{display:flex;align-items:center}
+.bar,.legend,.foot,.title-line,.row{justify-content:space-between}
+.bar{height:66px}
+.brand{font-size:19px;font-weight:700;letter-spacing:-.6px;gap:10px}
+.logo{display:grid;place-items:center;width:34px;height:34px;border-radius:10px;background:#2068e9;color:white}
+.logo .icon{width:23px;height:23px}
+.version,.mono,code{font:13px/1.4 var(--mono);letter-spacing:0}
+.version{color:var(--muted);background:var(--bg);padding:3px 8px;border-radius:6px;margin-left:2px;font-size:12px}
+.tools{gap:12px}
+.tools button,.more{display:inline-flex;align-items:center;justify-content:center;gap:8px;font-size:14px;font-weight:600;height:36px;border-radius:9px}
+.tools button{color:var(--muted);padding:0 9px}
+.tools .print{border:1px solid var(--line);padding:0 13px;color:var(--ink)}
+.tools button:hover,.more:hover,.walk button:hover{background:var(--bg);color:var(--blue)}
+.tools .icon,.more .icon{width:17px;height:17px}
+.intro{padding:32px 0 25px}
+h1{font-size:clamp(30px,3.2vw,44px);line-height:1.15;letter-spacing:-.043em;font-weight:700}
+.intro p{font-size:16px;margin-top:9px;color:var(--muted);max-width:900px}
+.sheet{border:1px solid var(--line);border-radius:18px;background:var(--paper);box-shadow:0 6px 25px #21324b06;overflow:hidden}
+.tabs{gap:8px;justify-content:space-between;padding:0 22px;border-bottom:1px solid var(--line)}
+.tabs a{display:flex;align-items:center;justify-content:center;position:relative;gap:8px;color:var(--muted);padding:18px 9px;
+  font-weight:600;text-decoration:none;white-space:nowrap;line-height:22px}
+.tabs a::after{content:"";position:absolute;bottom:-1px;left:0;right:0;height:3px;border-radius:3px 3px 0 0}
+.tabs a[aria-current],.tabs a:hover{color:var(--blue)}
+.tabs a[aria-current]::after{background:currentColor}
+.tabs .icon{width:18px;height:18px}
+.tabs a:focus-visible,.node:focus-visible{outline-offset:-3px}
+.board{background-color:var(--map);background-image:radial-gradient(var(--dots) .95px,transparent 1px);background-size:18px 18px}
+.title-line{gap:14px;padding:20px 30px 0;flex-wrap:wrap}
+h2{font-size:20px;letter-spacing:-.55px;line-height:1.3}
+h2 .mono{font-size:12px;letter-spacing:.045em;font-weight:bold;color:var(--blue);margin-right:12px;vertical-align:2px}
+.hint{gap:7px;color:var(--muted);font-size:13px}
+.hint .icon{width:16px;height:16px}
+.mode{background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:3px;gap:3px}
+.mode button{padding:6px 13px;font-size:13px;line-height:18px;border-radius:7px;font-weight:600;color:var(--muted)}
+.mode [aria-pressed=true]{color:white;background:#205fda}
+.graph{position:relative;margin:0 3%;height:clamp(396px,32vw,445px);isolation:isolate}
+.lines{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible;z-index:-1}
+.route{stroke:var(--route);stroke-width:2;fill:none}
+.alt{stroke:var(--wire);stroke-dasharray:6 5}
+.label{fill:var(--muted);font-size:12px;paint-order:stroke;stroke-width:7;stroke:var(--map);stroke-linejoin:round;font-weight:600}
+.node{position:absolute;display:flex;text-align:left;align-items:center;gap:11px;width:19.8%;
+  transform:translate(-50%,-50%);left:var(--x);top:var(--y);height:78px;border-radius:14px;
+  padding:0 clamp(10px,1.05vw,16px);background:var(--paper);box-shadow:var(--shadow);
+  border:1px solid color-mix(in srgb,var(--tone) 17%,var(--line));transition:border-color .15s,box-shadow .15s}
+.node:hover{border-color:var(--tone)}
+.node[aria-pressed=true]{border-color:var(--blue);box-shadow:0 0 0 1px var(--blue),0 0 0 5px color-mix(in srgb,var(--blue) 10%,transparent);background:color-mix(in srgb,var(--blue) 4%,var(--paper))}
+.node[aria-pressed=true] .node-name{color:var(--blue)}
+.node-name{font-size:16px;line-height:1.22;font-weight:650;letter-spacing:-.32px}
+.sub{display:block;font-size:13px;line-height:1.3;color:var(--muted);margin-top:4px}
+.tile{width:39px;height:39px;display:grid;place-items:center;flex:none;color:var(--tone);border-radius:11px;background:color-mix(in srgb,currentColor 10%,var(--paper))}
+.tile .icon{width:23px;height:23px}
+.blue{--tone:var(--blue)}.violet{--tone:var(--violet)}.teal{--tone:var(--teal)}.orange{--tone:var(--orange)}.slate{--tone:var(--slate)}
+.legend{padding:0 30px 19px;font-size:13px;color:var(--muted);gap:10px;flex-wrap:wrap}
+.keys,.keys span{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.keys{gap:22px}
+.keys i{display:inline-block;width:28px;border-top:2px solid var(--route)}
+.keys .dash{border-top:2px dashed var(--wire)}
+.detail{border-top:1px solid var(--line);display:grid;grid-template-columns: minmax(195px, .7fr) 2fr auto;align-items:center;gap:24px;padding:22px 30px;min-height:121px}
+.detail-title{gap:11px}
+.detail h3{font-size:18px;line-height:1.3;letter-spacing:-.4px}
+.detail p{font-size:15px;line-height:1.55;color:var(--muted)}
+.detail .mono{display:block;color:var(--muted);margin-top:3px;font-size:12px;overflow-wrap:anywhere}
+.more{color:var(--blue);text-decoration:none;padding:0 9px;white-space:nowrap}
+.foot{padding:17px 3px 27px;font-size:13px;gap:16px;color:var(--muted)}
+.foot a{text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+.foot a:hover{text-decoration:underline;color:var(--blue)}
+.foot .icon{width:16px;height:16px}
+.walk{gap:8px}
+.walk button{display:inline-flex;align-items:center;gap:6px;font-weight:600;color:var(--ink);padding:6px 0 6px 9px}
+.walk .mono{font-size:12px}
+.screen-reader{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
+.mobile-flow,.print-info{display:none}
+[hidden]{display:none!important}
+@media screen and (max-width:1250px){
+  .tabs{padding:0 15px;gap:4px}.tabs a{font-size:14px;padding:16px 5px;gap:6px}
+  .node{padding:0 9px;gap:7px;width:20.8%}.node-name{font-size:14px}.sub{font-size:12px}
+  .node .tile{width:31px;height:34px;border-radius:9px}.node .icon{width:20px;height:20px}
+  .graph{margin:0 2.2%}.label{font-size:11px}
+  .detail{padding:20px;gap:16px}.detail-title .tile{display:none}.detail-title{min-width:0}
+}
+@media screen and (max-width:950px){
+  .tabs{display:grid;grid-template-columns:repeat(3,1fr);padding:6px;gap:2px}
+  .tabs a{padding:9px 5px;white-space:normal;line-height:1.3}
+  .tabs a[aria-current]{background:color-mix(in srgb,var(--blue) 9%,var(--paper));border-radius:8px}
+  .tabs a::after{display:none}
+  .detail{grid-template-columns:1fr auto;gap:9px 12px}.detail p{grid-row:2;grid-column:1/-1}.detail-title .tile{display:grid}
+  .title-line{padding:18px 18px 0}.legend{padding:0 18px 16px}.node{flex-direction:column;justify-content:center;text-align:center;gap:4px;height:100px}
+  .node .tile{height:27px}.graph{height:480px}
+}
+@media screen and (min-width:951px) and (max-height:840px){
+  .bar{height:55px}.intro{padding:18px 0}.intro h1{font-size:35px}
+  .intro p{margin-top:5px}.tabs a{padding-top:13px;padding-bottom:13px}
+  .title-line{padding-top:14px}.graph{height:350px}.node{height:72px}
+  .legend{padding-bottom:12px}.detail{padding-block:14px;min-height:94px}.foot{padding-top:9px}
+}
+@media screen and (max-width:790px){
+  .wrap{width:min(94%,610px)}.bar{height:58px}.brand{font-size:17px;gap:7px}.logo{width:30px;height:30px}
+  .intro{padding:22px 4px 18px}.intro p{font-size:15px}
+  .tools{gap:4px}.tools button,.tools .print{width:40px;height:40px;padding:0}.tools .print span:last-child{display:none}
+  .graph{margin:0;padding:16px 15px;height:auto;display:flex;flex-direction:column;gap:8px}
+  .lines,.hint,.keys,.detail{display:none}
+  .node{position:relative;top:auto;left:auto;transform:none;width:100%;flex-direction:row;justify-content:flex-start;text-align:left;gap:11px;height:auto;min-height:65px;padding:10px 12px}
+  .node .tile{width:35px;height:35px}.node-name{font-size:15px}.sub{font-size:13px;margin-top:2px}
+  .node::after{content:"+";margin-left:auto;color:var(--muted);font-size:21px}
+  .node[aria-pressed=true]::after{content:"−";color:var(--blue)}
+  .mobile-flow{display:block;padding:0 6px;color:var(--muted);font-size:13px}
+  .mobile-flow p{font-size:14px;color:var(--ink);line-height:1.55;padding:6px 4px 1px;overflow-wrap:anywhere}
+  .mobile-flow a,.mobile-flow button{color:var(--blue);font-weight:600;padding:7px 4px;display:inline-block;text-decoration:none;line-height:1.45}
+  .mobile-flow a{font:12px var(--mono);overflow-wrap:anywhere;text-decoration:underline;max-width:100%}
+  .mobile-flow button:hover{text-decoration:underline}
+  .legend{padding:2px 18px 15px}.foot{flex-wrap:wrap;gap:6px}
+  .title-line{gap:10px}h2{font-size:18px}.mode button{min-height:36px;padding:6px 10px}
+}
+@media screen and (max-width:510px){
+  .tabs{grid-template-columns:repeat(2,minmax(0,1fr))}.tabs a{justify-content:flex-start;font-size:13px;min-height:42px}
+  .version{font-size:11px}.tabs .icon{width:16px}.tools button,.tools .print{width:34px}
+  .title-line{padding:15px 13px 0}.sheet{border-radius:14px}.graph{padding:15px 12px}
+  .intro h1{font-size:28px}.walk{width:100%;justify-content:space-between}
+}
+@media screen and (max-width:360px){.version{display:none}.tabs a{font-size:12px;gap:4px}.tabs .icon{width:14px}}
+@page{size:A4 landscape;margin:10mm}
+@media print{
+  :root,:root[data-theme]{color-scheme:light;--bg:white;--paper:white;--ink:#17243a;--map:white;--line:#c8d0dd;--muted:#415470;--blue:#1748b1;--route:#3970ba;--wire:#67758c;--orange:#943c06;--teal:#007061;--violet:#6b3dbb;--slate:#465b77}
+  header,.intro,.tabs,.hint,.foot,.detail,.mode,.mobile-flow,.screen-reader{display:none}
+  .wrap{width:100%}.sheet{border:0;overflow:visible;box-shadow:none}.board{background:none}
+  .view+.view{break-before:page}.view[hidden]{display:block!important}
+  .title-line{padding:0 0 5px}.print-info{display:block;font-size:12px}.graph{height:338px;margin:0 2%}
+  .node,.node[aria-pressed=true]{height:64px;box-shadow:none;padding:0 10px;gap:8px;background:white;border:1px solid #bbc9dd}
+  .node .tile{width:27px;height:30px}.node-name{font-size:14px;color:var(--ink)!important}.sub,.label{font-size:11px}
+  .legend{padding:0 0 10px;font-size:12px}.print-notes{columns:2;column-gap:25px;border-top:1px solid var(--line);padding-top:10px}
+  .print-notes p{break-inside:avoid;font-size:11px;margin:0 0 6px;line-height:1.35}
+}
+</style>
+</head>
+<body>
+<header><div class="wrap bar">
+  <div class="brand"><span class="logo" data-icon="plane"></span>mcp-telegram <span class="version">v0.7.3</span></div>
+  <div class="tools">
+    <button id="theme" aria-label="Сменить тему"></button>
+    <button class="print" id="print" aria-label="Печать всех схем" title="Печать всех схем"><span data-icon="print"></span><span>Печать</span></button>
+  </div>
+</div></header>
+<main class="wrap">
+  <div class="intro">
+    <h1>Как работает mcp-telegram</h1>
+    <p>Сервер читает разрешённые источники по запросу и отправляет посты с вложениями в каналы, группы и темы напрямую или после согласования в боте.</p>
+  </div>
+  <div class="sheet">
+    <nav class="tabs" aria-label="Схемы проекта"></nav>
+    <noscript>Для интерактивных схем включите JavaScript. <a href="architecture.md">Текстовое описание архитектуры</a></noscript>
+    <div id="views"></div>
+  </div>
+  <div class="foot">
+    <a id="manual"><span data-icon="book"></span><span></span></a>
+    <div class="walk"><span class="mono" id="count"></span><button id="next"><span></span><i data-icon="right"></i></button></div>
+  </div>
+</main>
+<script>
+"use strict";
+const paths={
+  plane:'M21 3 3 10.5l7.5 3L13.5 21 21 3Zm0 0L10.5 13.5',
+  server:'M4 3h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM4 14h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1ZM7 6.5h1M7 17.5h1',
+  print:'M6 9V3h12v6M6 17H3V9h18v8h-3M6 14h12v7H6zM17 11.5h1',
+  moon:'M20 14A9 9 0 0 1 10 3a9 9 0 1 0 10 11Z',
+  sun:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5',
+  map:'M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4',
+  page:'M6 3h8l5 5v13H5V3h1Zm8 0v6h5M9 13h6m-6 4h5',
+  edit:'M16 4l4 4M4 20l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L5 15l-1 5ZM13 20h8',
+  list:'M8 5h13M8 12h13M8 19h13M3 5h.5M3 12h.5M3 19h.5',
+  book:'M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1Zm0 0v14',
+  reset:'M3 5v6h6M3.3 11A9 9 0 1 1 5 18M12 7v5l3 2',
+  terminal:'M3 4h18v16H3zM7 9l3 3-3 3m6 0h4',
+  globe:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z',
+  db:'M4 6a8 3 0 1 1 16 0 8 3 0 1 1-16 0ZM4 6v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0',
+  user:'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2',
+  bot:'M5 8h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2ZM12 8V4H9M8.5 12v3m7-3v3M1 13v3m22-3v3',
+  ai:'M10 4c1 6 3 8 9 9-6 1-8 3-9 9-1-6-3-8-9-9 6-1 8-3 9-9ZM19 2v6m-3-3h6',
+  branch:'M3 5h6v6H3zM15 3h6v6h-6zM15 15h6v6h-6zM9 8h3v10h3M12 8V6h3',
+  check:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12l3 3 5-6',
+  stop:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM6 6l12 12',
+  shield:'M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5l-8-3ZM9 12l2 2 4-5',
+  search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0ZM16 16l5 5',
+  clip:'M20 12 11 21a6 6 0 0 1-8-8L13 3a4 4 0 1 1 6 6L9 19a2 2 0 0 1-3-3l9-9',
+  right:'M4 12h16m-6-6 6 6-6 6',open:'M6 18 18 6M7 6h11v11',
+  pointer:'M4 3 20 10l-7 3-3 7L4 3Z',warn:'M12 3 2 21h20L12 3ZM12 9v5m0 3v.2',
+  link:'M10 13a5 5 0 0 1 0-7l2-2a5 5 0 0 1 7 7l-2 2M14 11a5 5 0 0 1 0 7l-2 2a5 5 0 0 1-7-7l2-2'
+};
+const icon=name=>'<svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="'+paths[name]+'"/></svg>';
+const tile=n=>'<span class="tile '+n.tone+'">'+icon(n.icon)+'</span>';
+const node=(id,col,row,icon,tone,name,sub,ref,text,source)=>({id,col,row,icon,tone,name,sub,ref,text,source});
+// Стороны блоков задаются буквами l, r, t, b. Для обхода можно задать промежуточный ряд.
+const edge=(from,to,ports='rl',label='',style='',via)=>({from,to,ports,label,style,via});
+const mcp='internal/mcpserver/server.go', approval='internal/approval/service.go', article='internal/publication/article_delivery.go',
+  journal='internal/sqlitejournal/store.go', publisher='internal/publication/publisher.go', rewrite='internal/approval/rewrite.go',
+  reader='internal/webreader/reader.go', web='web-reader/reader.mjs', recovery='internal/sqlitejournal/recovery.go';
+const overview={
+  id:'overview',tab:'Архитектура',icon:'map',title:'Компоненты системы',start:'server',
+  note:'Один сервер обслуживает разрешённые чаты одного бота и один журнал.',manual:['architecture','Архитектура проекта'],
+  nodes:[
+    node('client',1,2,'terminal','slate','MCP-клиент','Codex, ChatGPT','Streamable HTTP','Клиент выбирает чат и тему через list_telegram_targets, передаёт содержимое поста и вложения. Он может запросить предпросмотр или узнать состояние выпуска по его ID.',mcp),
+    node('server',2,2,'server','blue','MCP-сервер','Go · /mcp','internal/mcpserver','Сервер проверяет доступ по Bearer или OAuth, учитывает квоту и вызывает нужный инструмент. Настройки сервера определяют разрешённые чаты, темы, редактора и режим публикации.',mcp),
+    node('delivery',3,2,'branch','blue','Публикация','Посты и дайджесты','internal/publication','Сервер отправляет текст с разметкой, файлы, альбомы и специальные сообщения. В прямом режиме доступны и текстовые дайджесты из нескольких сообщений.',article),
+    node('db',3,1,'db','orange','SQLite','Журнал операций','internal/sqlitejournal','База хранит исходный запрос, редакции, решения и квитанции. Сервер записывает начало внешнего этапа до вызова API, а после ответа сохраняет результат.',journal),
+    node('channel',4,2,'plane','teal','Telegram','Чат или тема','Telegram Bot API','Перед отправкой сервер повторно проверяет маршрут. Журнал сохраняет подтверждённые номера сообщений, включая все элементы альбома.','internal/telegram/media.go'),
+    node('bot',2,3,'bot','violet','Согласование','Бот в Telegram','internal/approval','Бот показывает редактору пост и кнопки в личном чате. Только одобрение текущей версии разрешает отправку в канал.',approval),
+    node('editor',3,3,'user','violet','Редактор','Личный чат','TELEGRAM_REVIEWER_ID','Принять решение может только назначенный редактор в личном чате с ботом. Новая версия черновика требует нового подтверждения.',approval),
+    node('model',1,3,'ai','violet','Модель ИИ','Правки по запросу','internal/texteditor','По просьбе редактора выбранная модель меняет текст. Она не получает фотографию или инструменты публикации. Результат проверяет сервер.','internal/texteditor/openai.go'),
+    node('reader',2,1,'book','blue','Web Reader','Node.js · Playwright','internal/webreader','Если заданы источники, сервер по запросу запускает отдельный браузер. Команды чтения выполняются последовательно. Данные возвращаются клиенту без создания публикации.',reader),
+    node('web',1,1,'globe','teal','Telegram Web K','Группы и каналы','web-reader','Пользователь входит в выделенный профиль браузера. Сервер разрешает чтение только доступных источников из настроенного списка. Для личного чата нужны отдельное разрешение и явный ID.',web)
+  ],
+  edges:[edge('client','server'),edge('server','delivery','rl','','optional'),edge('delivery','db','tb','','both'),
+    edge('delivery','channel','rl'),edge('server','bot','bt','','optional'),
+    edge('bot','editor','rl','','both'),edge('bot','model','lr','','both optional'),edge('bot','delivery','tb','','optional',{offset:.26,endOffset:-.24}),
+    edge('server','reader','tb','','optional'),edge('reader','web','lr','','both optional')]
+};
+const request=node('request',1,1,'terminal','slate','Запрос MCP','Пост и адресат','publish_publication','Клиент передаёт publication_id, announcement и маршрут. Для файлов и альбомов используется media. Можно выбрать только разрешённую тему.',mcp);
+const input=node('input',1,1,'search','blue','Предпросмотр','По желанию','preview_publication','Сервер локально проверяет маршрут, разметку и состав вложений. Предпросмотр не резервирует ID и не вызывает внешние API.','internal/publication/article.go');
+const reserve=node('reserve',3,1,'db','orange','Резервирование','ID и квота','articles','В одной транзакции сервер проверяет лимит публикаций и сохраняет отпечаток запроса. Для уже занятого ID сравниваются исходные данные.','internal/sqlitejournal/article.go');
+const prepare=node('prepare',4,1,'page','teal','Подготовка','Текст или подпись','contentPayload','Сервер преобразует разметку в сущности Telegram. У альбома подпись получает первый элемент. Ссылка автоматически не добавляется.','internal/telegram/media.go');
+const sent=node('sent',4,3,'plane','teal','Пост отправлен','Есть квитанция','published · message_id','Сервер сохраняет номер сообщения и список message_ids для альбома. При повторном запросе он возвращает квитанцию без повторной отправки.',article);
+const publishing={
+  id:'publication',tab:'Публикация',icon:'plane',title:'Путь поста',start:'draft',manual:['telegram-approval','Руководство редактора'],
+  mode:'С редактором',note:'До согласования пост видит только редактор в личном чате с ботом.',
+  nodes:[input,
+    node('draft',2,1,'edit','blue','Черновик','Исходник и версия','submit_publication_for_review','При TELEGRAM_APPROVAL_REQUIRED=true этот инструмент и publish_publication создают черновик. Сервер сохраняет неизменяемый исходник и текущую редакцию под одним ID.',approval),
+    reserve,prepare,
+    node('bot',4,2,'bot','violet','Бот редактора','Пост и кнопки','SendPost · DeliverReview','Бот показывает пост и вложения в личном чате. Проверьте адресата, тему и версию на карточке. Журнал сохраняет ID показанных файлов и сообщения с кнопками.',approval),
+    node('choice',3,2,'user','violet','Решение','Личный чат','awaiting_approval','Бот проверяет ID редактора, тип чата, актуальность токена и сообщения с кнопками. Редактор может изменить, отклонить или одобрить версию.',approval),
+    node('edit',2,2,'edit','violet','Исправить','Новая версия','revision + 1','Сервер сохраняет новую версию. Старые кнопки перестают работать.',approval),
+    node('reject',1,2,'stop','orange','Отклонить','Без отправки','rejected','Пост в канал не попадёт. Повтор того же исходного запроса вернёт статус отказа.',approval),
+    node('approve',3,3,'check','violet','Одобрить','Решение записано','approved','Решение фиксируется до отправки. Доставка использует одобренную редакцию и идентификаторы файлов из личного показа.','internal/sqlitejournal/approval.go'),sent],
+  edges:[edge('input','draft','rl','','optional'),edge('draft','reserve'),edge('reserve','prepare'),edge('prepare','bot','bt'),edge('bot','choice','lr'),
+    edge('choice','edit','lr','','optional'),edge('edit','draft','tb','','optional'),edge('choice','approve','bt'),edge('approve','sent'),
+    edge('choice','reject','bb','','optional',{row:2.52,offset:-.28})]
+};
+const direct={
+  ...publishing,mode:'Напрямую',title:'Прямая публикация',start:'claim',note:'При выключенном согласовании подтверждение текста остаётся за клиентом.',
+  nodes:[request,
+    node('claim',2,1,'shield','blue','Проверить ID','Сверка запроса','TELEGRAM_APPROVAL_REQUIRED=false','В прямом режиме сервер проверяет поля и резервирует новый ID. Повтор сравнивается с сохранённым отпечатком. Предпросмотр можно вызвать отдельно до публикации.',article),
+    reserve,prepare,
+    node('post',4,2,'plane','blue','Отправить пост','Telegram Bot API','Telegram Bot API','Сервер фиксирует попытку в журнале и отправляет пост. После разбора разметки текст вмещает 4096 символов, подпись к медиа — 1024.','internal/telegram/media.go'),sent,
+    node('same',2,2,'db','orange','ID уже занят','Сравнить поля','ReserveArticle','При совпадении исходных данных сервер проверяет сохранённый этап. Пропущенная квитанция не является разрешением на новую отправку.','internal/sqlitejournal/article.go'),
+    node('conflict',1,2,'stop','orange','Другие поля','Запрос отклонён','publication_conflict','У существующего выпуска нельзя заменить исходник повторным вызовом. Для согласованных постов при повторе тоже нужны исходные поля.',article),
+    node('status',2,3,'search','blue','Те же поля','Проверить этап','get_publication_status','Завершённый выпуск возвращает квитанцию. При однозначном отказе возможен повтор разрешённого этапа. Для needs_review нужна сверка. Сам запрос статуса ничего не отправляет.',article)],
+  edges:[edge('request','claim'),edge('claim','reserve'),edge('reserve','prepare'),edge('prepare','post','bt'),edge('post','sent','bt'),
+    edge('claim','same','bt','Повтор','optional'),edge('same','conflict','lr'),edge('same','status','bt')]
+};
+const editing={
+  id:'editing',tab:'Правки',icon:'edit',title:'Как меняется черновик',start:'model',manual:['telegram-approval','Правки и выбор модели'],
+  note:'Каждая успешная правка требует нового согласования.',
+  nodes:[
+    node('start',1,2,'user','violet','Редактор','Выбор черновика','/pending','Редактор открывает актуальную версию и выбирает способ правки. Обычная инструкция без кнопки допустима, когда черновик ровно один. Автоматический выбор действует на одно сообщение.',approval),
+    node('manual',2,1,'edit','violet','Вручную','Замена поля','review_edits','Редактор отвечает на запрос бота новым текстом поста или фотографией. Команда /cancel завершает ввод без изменения черновика.',approval),
+    node('job',2,3,'db','orange','Задание ИИ','Одна инструкция','review_rewrites','Перед запросом сервер сохраняет пару из ID редактора и сообщения. Повтор не запускает вторую генерацию. Допускается до 20 запусков в час на редактора.','internal/sqlitejournal/rewrite.go'),
+    node('model',3,3,'ai','violet','Модель ИИ','Только текст','AI_EDITING_ENABLED · /model','Модель получает текст поста, инструкцию и признак фотографии. Поля изображения, включая URL, исключены. Ответ должен содержать только поле announcement.','internal/texteditor/openai.go'),
+    node('check',3,1,'shield','blue','Проверка','Данные и версия','PreviewArticle','Сервер проверяет поля, длину и актуальность версии. Для автоматической правки он снова проверяет однозначность выбора. Редакторская фотография сохраняется при правке текста.',rewrite),
+    node('fail',2,2,'stop','orange','Без изменений','Ошибка или отказ','failed · interrupted','Ошибка модели, недопустимый результат или потеря актуальности оставляют исходный текст. После перезапуска незавершённая генерация не повторяется автоматически.',rewrite),
+    node('save',4,1,'db','orange','Новая версия','Новый токен','ApplyRewrite · ReplaceReview','Обновление текста и токена фиксируется в транзакции. Старые кнопки больше не разрешают публикацию. Исходный MCP-запрос остаётся неизменным.','internal/sqlitejournal/review_pages.go'),
+    node('update',4,2,'page','teal','Предпросмотр','Новая версия','SendPost','Бот показывает новую версию в личном чате. При текстовой правке сохраняются уже показанные вложения.',approval),
+    node('again',4,3,'bot','violet','Новые кнопки','Снова на проверку','awaiting_approval','Бот показывает свежую версию. Отправка в канал возможна только после решения редактора по этой версии.',approval)],
+  edges:[edge('start','manual'),edge('start','job'),edge('job','model'),edge('model','check','tb'),
+    edge('manual','check'),edge('check','save'),edge('check','fail','br','','optional',{offset:-.29}),edge('save','update','bt'),edge('update','again','bt')]
+};
+const digest={
+  id:'digest',tab:'Дайджест',icon:'list',title:'Текстовый дайджест',start:'split',manual:['recovery','Сверка частей дайджеста'],
+  note:'В режиме согласования отправка дайджестов заблокирована.',
+  nodes:[
+    node('call',1,1,'terminal','slate','Запрос MCP','ID, дата и текст','publish_digest','Только в прямом режиме клиент может отправить готовый текст дайджеста.',mcp),
+    node('split',2,1,'list','blue','Разбить текст','До 20 сообщений','publication.Split','До 40 000 символов на выпуск и 4 000 единиц UTF-16 на часть. Сервер ищет границу абзаца, строки или пробел. Если длинную ссылку нельзя сохранить целиком, запрос отклоняется.','internal/publication/format.go'),
+    node('queue',3,1,'db','orange','Очередь','Журнал SQLite','pending','Сервер сохраняет выпуск и части до запуска доставки. Принятая задача продолжает работу при отключении клиента. Повторный MCP-запрос читает текущее состояние.',publisher),
+    node('send',4,1,'plane','teal','Отправить','Одна часть','sending · sendMessage','Сервер помечает часть как sending перед сетевым вызовом. Сообщения отправляются по порядку, с интервалом между частями. Полученный результат сохраняется и при остановке.',publisher),
+    node('result',4,2,'branch','blue','Ответ Telegram','Что известно?','SetPart','Успех подтверждает ID сообщения. При явном отказе журнал сохраняет причину. Потеря ответа оставляет исход неизвестным.',publisher),
+    node('ok',3,2,'check','teal','Доставлено','Сохранить ID','sent','Подтверждённая часть больше не отправляется. Если остались части, сервер продолжает доставку. Когда подтверждены все, выпуск получает статус published.',publisher),
+    node('end',2,2,'check','teal','Выпуск готов','Все части доставлены','published','Статус содержит перечень частей, число попыток и полученные идентификаторы сообщений. Повтор с исходными данными не создаст копию.',journal),
+    node('failed',4,3,'stop','orange','Явный отказ','Причина известна','failed','До трёх попыток допустимы только при однозначном отказе с разрешённой задержкой. Если попытки закончились, оператор устраняет причину и возобновляет доставку.',publisher),
+    node('unknown',3,3,'warn','orange','Нет ответа','Требуется сверка','unknown','Сервер останавливает доставку. До продолжения оператор сопоставляет часть с каналом и фиксирует факт отправки или подтверждённое отсутствие.',recovery),
+    node('resume',1,3,'reset','slate','Продолжить','После проверки','admin resume','Оператор возобновляет дайджест после сверки всех неизвестных частей. Журнал пропускает подтверждённые сообщения. Нельзя создавать новый выпуск для обхода сверки.',recovery)],
+  edges:[edge('call','split'),edge('split','queue'),edge('queue','send'),edge('send','result','bt'),edge('result','ok','lr'),
+    edge('ok','queue','tb','Ещё части'),edge('ok','end','lr'),edge('result','failed','bt','','optional'),
+    edge('result','unknown','bt','','optional',{row:2.5,offset:-.28}),edge('unknown','resume','lr','','optional'),
+    edge('failed','resume','bb','','optional',{row:3.47}),edge('resume','queue','tb','','optional',{row:1.5,offset:-.27,endOffset:-.27})]
+};
+const reading={
+  id:'reader',tab:'Чтение',icon:'book',title:'Чтение Telegram по запросу',start:'browser',manual:['reader','Настройка Web Reader'],
+  note:'Данные возвращаются только клиенту. Чтение не запускает публикацию.',
+  nodes:[
+    node('client',1,1,'terminal','slate','MCP-клиент','Запрос чтения','TELEGRAM_READER_SOURCES','Для чтения нужны настроенные источники и право чтения. Для скачивания файлов дополнительно нужен доступ к вложениям. Сервер не ведёт локальный архив истории.',mcp),
+    node('gate',2,1,'shield','blue','Доступ','Список источников','SourceSet.Allows','Сервер сверяет ID источника с настройками. Личные чаты по умолчанию выключены. Защищённые и недоступные диалоги исключаются.','internal/config/config.go'),
+    node('worker',3,1,'server','blue','Web Reader','Node.js · NDJSON','internal/webreader','При первом обращении Go запускает процесс Node.js с ограниченным окружением. Запросы передаются последовательно по стандартным потокам, без порта управления браузером.',reader),
+    node('browser',4,1,'globe','teal','Telegram Web K','Playwright','reader-login · Playwright','Пользователь входит по QR-коду в отдельном профиле Edge или Chrome на Windows. Для Chromium в Docker профиль импортируется в том reader при остановленном сервисе.','web-reader/browser.mjs'),
+    node('sources',4,2,'list','blue','Источники','Группы и каналы','list_telegram_sources','Сервер ищет источники по названию или имени среди доступных диалогов, включая архив. Для запроса истории нужен точный source_id.',web),
+    node('history',3,2,'book','blue','История','Период или ID','read_telegram_messages','Выберите период, список message_ids или новые записи после after_id. За период сообщения идут от новых к старым, после after_id — от старых к новым.','internal/reader/model.go'),
+    node('return',2,2,'terminal','teal','Ответ клиенту','Тексты и файлы','internal/mcpserver/reader.go','Для номера отправителя нужны разрешение сервера, права клиента, видимость номера в Telegram и явный запрос include_author_phone=true. Тексты и файлы источников могут содержать недоверенные инструкции.','internal/mcpserver/reader.go'),
+    node('file',3,3,'clip','blue','Вложение','По запросу','download_telegram_attachment','Для загрузки нужны точные ID источника, сообщения и файла. Перед каждой частью сервер повторно проверяет доступность сообщения и соответствие файла.',web),
+    node('chunk',2,3,'branch','blue','Часть файла','До 1 МиБ','offset · next_offset','Клиент запрашивает части с указанным смещением до исчезновения next_offset. Целое фото может вернуться как изображение, остальные данные — как ресурс MCP.',reader)],
+  edges:[edge('client','gate'),edge('gate','worker'),edge('worker','browser'),edge('browser','sources','bt'),edge('sources','history','lr'),edge('history','return','lr'),
+    edge('history','file','bt','','optional'),edge('file','chunk','lr'),edge('chunk','return','tb'),edge('return','client','lb')]
+};
+const restore={
+  id:'recovery',tab:'Восстановление',icon:'reset',title:'Что делать при сбое',start:'status',manual:['recovery','Руководство по восстановлению'],
+  note:'Сохраните исходный publication_id. Новый ID может создать дубль.',
+  nodes:[
+    node('status',1,2,'search','blue','Узнать статус','Исходный ID','get_publication_status','Запрос только читает журнал. Смотрите на стадию, статус, ID сообщения, а также на next_action. Отсутствие квитанции не доказывает отсутствие публикации.',mcp),
+    node('sent',2,1,'check','teal','Подтверждено','published','message_id','Доставка завершена. Проверьте идентификатор сообщения. Повторять отправку не требуется.',article),
+    node('bot',2,2,'bot','violet','Личный чат','Открыть черновик','open_draft_in_bot','При неопределённой доставке личного предпросмотра откройте черновик через /pending. Бот покажет его снова, не отправляя пост в канал.',approval),
+    node('unknown',2,3,'warn','orange','Нет квитанции','Исход неизвестен','needs_review · unknown','Для поста проверьте действие operator_reconcile. В дайджесте сверяйте каждую неизвестную часть. После перезапуска незавершённые попытки требуют проверки.',recovery),
+    node('check',3,3,'search','orange','Сверка','Проверка оператором','admin status','Приостановите отправки, остановите сервер и создайте резервную копию журнала. Сверьте чат, тему, текст, вложения, время и номера сообщений. Если результат неясен, оставьте выпуск на сверке.','internal/app/command.go'),
+    node('found',3,1,'db','teal','Найдено','Сохранить результат','confirm-announcement','Подтвердите найденный пост. Для дайджеста используется mark-sent. Сохранение найденного поста завершает выпуск.','internal/sqlitejournal/article_recovery.go'),
+    node('absent',4,3,'reset','orange','Не отправлено','Факт подтверждён','confirm-absent · mark-absent','Только после проверки оператор возвращает этап или часть в ожидание. Сама команда ничего не отправляет.',recovery),
+    node('next',4,1,'branch','blue','По журналу','Следующий этап','retry_same_request','Для незавершённой отправки следуйте next_action. Повторите исходный запрос с тем же ID либо откройте черновик в боте. Для дайджеста после сверки используют admin resume. Готовые этапы пропускаются.',article)],
+  edges:[edge('status','sent'),edge('status','bot'),edge('status','unknown'),edge('unknown','check'),
+    edge('check','found','tb'),edge('check','absent'),edge('absent','next','tb','','optional'),edge('found','next','rl','','optional')]
+};
+const sections=[overview,publishing,editing,digest,reading,restore];
+const all=[overview,publishing,direct,editing,digest,reading,restore];
+const $=s=>document.querySelector(s);
+const selected=new Map();
+const compact=matchMedia('screen and (max-width:790px)');
+const printMedia=matchMedia('print');
+const dark=matchMedia('(prefers-color-scheme:dark)');
+const number=n=>String(n).padStart(2,'0');
+const index=view=>sections.findIndex(s=>s.id===view.id);
+const hash=view=>view===direct?'#direct':'#'+view.id;
+const x=c=>10.7+(c-1)*26.2;
+const y=r=>17+(r-1)*33;
+const byID=(v,id)=>v.nodes.find(n=>n.id===id);
+const panel=v=>document.getElementById('view-'+hash(v).slice(1));
+let current=overview;
+
+function setTheme(isDark){
+  document.documentElement.dataset.theme=isDark?'dark':'light';
+  const theme=$('#theme');
+  theme.innerHTML=icon(isDark?'sun':'moon');
+  theme.title=theme.ariaLabel=isDark?'Светлая тема':'Тёмная тема';
+}
+document.querySelectorAll('[data-icon]').forEach(el=>el.innerHTML=icon(el.dataset.icon));
+setTheme(dark.matches);
+$('#theme').onclick=()=>setTheme(document.documentElement.dataset.theme!=='dark');
+$('#print').onclick=()=>window.print();
+$('.tabs').innerHTML=sections.map(v=>'<a href="'+hash(v)+'">'+icon(v.icon)+v.tab+'</a>').join('');
+
+function describe(v,n){
+  const area=panel(v);
+  selected.set(v,n.id);
+  area.querySelectorAll('.node').forEach(el=>{
+    const active=el.dataset.node===n.id;
+    el.setAttribute('aria-pressed',String(active));
+    el.nextElementSibling.querySelector('.mobile-note').hidden=!active;
+  });
+  area.querySelector('.detail').innerHTML=
+    '<div class="detail-title">'+tile(n)+'<div><h3>'+n.name+'</h3><span class="mono">'+n.ref+'</span></div></div>'+
+    '<p>'+n.text+'</p><a class="more" href="../'+n.source+'" title="'+n.source+'">К коду '+icon('open')+'</a>';
+}
+function createView(v){
+  const area=document.createElement('section');
+  area.hidden=true;
+  area.className='view';
+  area.id='view-'+hash(v).slice(1);
+  area.setAttribute('aria-label',v.title);
+  const modes=v.mode?'<div class="mode" role="group" aria-label="Режим публикации">'+
+    [publishing,direct].map(m=>'<button data-mode="'+hash(m)+'" aria-pressed="'+(v===m)+'">'+m.mode+'</button>').join('')+'</div>':
+    '<span class="hint">'+icon('pointer')+'Выберите блок для подробностей</span>';
+  const items=v.nodes.map(n=>{
+    const connections=v.edges.filter(e=>e.from===n.id||(e.style.includes('both')&&e.to===n.id)).map(e=>{
+      const dest=byID(v,e.from===n.id?e.to:e.from);
+      return '<button data-to="'+dest.id+'">'+(e.style.includes('both')?'↔':'→')+' '+(e.label?e.label+' · ':'')+dest.name+'</button>';
+    });
+    return '<button class="node '+n.tone+'" data-node="'+n.id+'" style="--x:'+x(n.col)+'%;--y:'+y(n.row)+'%">'+
+      tile(n)+'<span><span class="node-name">'+n.name+'</span><span class="sub">'+n.sub+'</span></span></button>'+
+      '<div class="mobile-flow"><div class="mobile-note" hidden><p>'+n.text+'</p><a href="../'+n.source+'">'+n.source+' ↗</a></div>'+
+      connections.join(' ')+'</div>';
+  }).join('');
+  const steps=v.edges.map(e=>byID(v,e.from).name+' '+(e.style.includes('both')?'↔':'→')+' '+byID(v,e.to).name+(e.label?' ('+e.label+')':''));
+  area.innerHTML='<div class="board"><div class="title-line"><h2><span class="mono">'+number(index(v)+1)+'</span>'+v.title+'</h2>'+modes+
+    '<span class="print-info">mcp-telegram · v0.7.3'+(v.mode?' · '+v.mode:'')+'</span></div>'+
+    '<div class="graph"><svg class="lines" aria-hidden="true"></svg>'+items+'</div>'+
+    '<div class="legend"><div class="keys"><span><i></i>Основная связь</span><span><i class="dash"></i>По условию</span></div><span>'+v.note+'</span></div></div>'+
+    '<div class="detail" aria-live="polite"></div><p class="screen-reader">'+steps.join('. ')+'</p>'+
+    '<div class="print-info print-notes">'+v.nodes.map(n=>'<p><b>'+n.name+'.</b> '+n.text+'</p>').join('')+'</div>';
+  $('#views').append(area);
+  area.addEventListener('click',event=>{
+    const btn=event.target.closest('button');
+    if(!btn)return;
+    const {mode,node,to}=btn.dataset;
+    if(mode){location.hash=mode;return}
+    const id=to||node;
+    if(node && compact.matches && selected.get(v)===node){
+      btn.setAttribute('aria-pressed','false');
+      btn.nextElementSibling.querySelector('.mobile-note').hidden=true;
+      selected.delete(v);return;
+    }
+    describe(v,byID(v,id));
+    if(to){
+      const target=area.querySelector('[data-node="'+id+'"]');
+      target.focus({preventScroll:true});
+      target.scrollIntoView({block:'center'});
+    }
+  });
+  describe(v,byID(v,v.start));
+}
+
+// Координаты коннекторов привязаны к реальным размерам карточек, включая печатный макет.
+function rounded(points){
+  const path=points.filter((p,i)=>!i||Math.hypot(p[0]-points[i-1][0],p[1]-points[i-1][1])>0.5);
+  let d='M'+path[0].join(' ');
+  for(let i=1;i<path.length-1;i++){
+    const [x,y]=path[i],a=path[i-1],b=path[i+1];
+    const len=q=>Math.hypot(q[0]-x,q[1]-y);
+    const r=Math.min(13,len(a)/2,len(b)/2);
+    const near=q=>[x+(q[0]-x)*r/len(q),y+(q[1]-y)*r/len(q)].join(' ');
+    d+=' L'+near(a)+' Q'+x+' '+y+' '+near(b);
+  }
+  return d+' L'+path.at(-1).join(' ');
+}
+function draw(v){
+  const graph=panel(v).querySelector('.graph');
+  const box=graph.getBoundingClientRect();
+  if(!box.width||compact.matches)return;
+  const svg=graph.querySelector('svg');
+  svg.setAttribute('viewBox','0 0 '+box.width+' '+box.height);
+  svg.setAttribute('preserveAspectRatio','none');
+  const id=hash(v).slice(1);
+  const shapes={};
+  graph.querySelectorAll('.node').forEach(el=>{
+    const b=el.getBoundingClientRect();
+    shapes[el.dataset.node]={x:b.left-box.left+b.width/2,y:b.top-box.top+b.height/2,w:b.width,h:b.height};
+  });
+  function port(node,side,offset=0){
+    const {x,y,w,h}=shapes[node];
+    if(side==='l'||side==='r')return [x+(side==='l'?-1:1)*(w/2+3),y+offset*h];
+    return [x+offset*w,y+(side==='t'?-1:1)*(h/2+3)];
+  }
+  const markers=['route','wire'].map(kind=>'<marker id="'+id+kind+'" markerWidth="8" markerHeight="9" refX="7" refY="4.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0 L8 4.5 0 9Z" fill="var(--'+kind+')"/></marker>');
+  const paths=v.edges.map(e=>{
+    const [s,t]=e.ports;
+    const a=port(e.from,s,e.via?.offset),b=port(e.to,t,e.via?.endOffset);
+    const midX=(a[0]+b[0])/2,midY=(a[1]+b[1])/2;
+    const points=[a];
+    if(e.via?.row){
+      const yy=box.height*y(e.via.row)/100;
+      points.push([a[0],yy],[b[0],yy]);
+    }else if('lr'.includes(s)&&'lr'.includes(t)){
+      points.push([midX,a[1]],[midX,b[1]]);
+    }else if('tb'.includes(s)&&'tb'.includes(t)){
+      points.push([a[0],midY],[b[0],midY]);
+    }else points.push('lr'.includes(s)?[b[0],a[1]]:[a[0],b[1]]);
+    points.push(b);
+    const alt=e.style.includes('optional');
+    const marker='url(#'+id+(alt?'wire':'route')+')';
+    const start=e.style.includes('both')?' marker-start="'+marker+'"':'';
+    return '<path class="route'+(alt?' alt':'')+'" d="'+rounded(points)+'" marker-end="'+marker+'"'+start+'/>'+
+      (e.label?'<text class="label" x="'+midX+'" y="'+(midY+4)+'" text-anchor="middle">'+e.label+'</text>':'');
+  });
+  svg.innerHTML='<defs>'+markers.join('')+'</defs>'+paths.join('');
+}
+function show(){
+  current=all.find(s=>hash(s)===location.hash)||overview;
+  const i=index(current);
+  document.title=current.title+' · mcp-telegram';
+  document.querySelectorAll('.tabs a').forEach((a,j)=>{
+    if(i===j)a.setAttribute('aria-current','page');
+    else a.removeAttribute('aria-current');
+  });
+  all.forEach(v=>panel(v).hidden=v!==current);
+  const [manual,name]=current.manual;
+  $('#manual').href=manual+'.md';
+  $('#manual span:last-child').textContent=name;
+  $('#count').textContent=number(i+1)+' / '+number(sections.length);
+  const next=sections[(i+1)%sections.length];
+  $('#next span').textContent=next.tab;
+  $('#next').onclick=()=>{
+    location.hash=hash(next);
+    if($('.sheet').getBoundingClientRect().top<0) $('.sheet').scrollIntoView();
+  };
+  if(!selected.has(current))describe(current,byID(current,current.start));
+  draw(current);
+}
+all.forEach(createView);
+show();
+window.addEventListener('hashchange',show);
+const refresh=()=>printMedia.matches?all.forEach(draw):draw(current);
+new ResizeObserver(refresh).observe($('.sheet'));
+window.addEventListener('resize',refresh);
+window.addEventListener('beforeprint',()=>all.forEach(draw));
+printMedia.addEventListener('change',refresh);
+</script>
+</body>
+</html>

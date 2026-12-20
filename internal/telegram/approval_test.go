@@ -8,12 +8,41 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"mcp-telegram/internal/approval"
 	"mcp-telegram/internal/publication"
 )
 
 const reviewEditor int64 = 123456789
+
+func TestReviewCancelWhileAnotherSendIsInFlight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		entered, release := make(chan struct{}), make(chan struct{})
+		bot := NewReviewBot(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			close(entered)
+			<-release
+			return reviewResponse(reviewMessage(42)), nil
+		})}, testToken, reviewEditor)
+		first := make(chan error, 1)
+		go func() {
+			_, err := bot.Send(t.Context(), "first", nil, false)
+			first <- err
+		}()
+		<-entered
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, err := bot.Send(ctx, "second", nil, false)
+		close(release)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal("canceled send did not leave queue", err)
+		}
+		if err := <-first; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
 
 func reviewResponse(value any) *http.Response {
 	raw, _ := json.Marshal(map[string]any{"ok": true, "result": value})

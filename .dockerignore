@@ -8,3 +8,11 @@
 !internal/**
 internal/**/*_test.go
 internal/**/testdata/
+!web-reader/
+web-reader/*
+!web-reader/package.json
+!web-reader/package-lock.json
+!web-reader/worker.mjs
+!web-reader/browser.mjs
+!web-reader/reader.mjs
+!web-reader/reader.test.mjs

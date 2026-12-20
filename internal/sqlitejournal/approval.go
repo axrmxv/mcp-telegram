@@ -2,9 +2,7 @@ package sqlitejournal
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"mcp-telegram/internal/approval"
@@ -17,12 +15,19 @@ var _ approval.Journal = (*Store)(nil)
 // A review ID cannot bypass the editor gate through another publication path.
 func requireReview(ctx context.Context, tx *sql.Tx, id, hash, token string) error {
 	var raw, state, savedToken, imageFileID string
-	err := tx.QueryRowContext(ctx, "SELECT payload,state,token,image_file_id FROM reviews WHERE id=?", id).Scan(&raw, &state, &savedToken, &imageFileID)
+	var mismatch bool
+	err := tx.QueryRowContext(ctx, `SELECT payload,state,token,image_file_id,
+  EXISTS(SELECT 1 FROM articles a WHERE a.id=reviews.id
+     AND (a.channel<>reviews.channel OR a.message_thread_id<>reviews.message_thread_id))
+  FROM reviews WHERE id=?`, id).Scan(&raw, &state, &savedToken, &imageFileID, &mismatch)
 	if errors.Is(err, sql.ErrNoRows) && token == "" {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if mismatch {
+		return publication.Code("publication_conflict")
 	}
 	if token == "" && state != "approved" {
 		return publication.Code("telegram_approval_required")
@@ -34,28 +39,23 @@ func requireReview(ctx context.Context, tx *sql.Tx, id, hash, token string) erro
 	if err = json.Unmarshal([]byte(raw), &in); err != nil {
 		return err
 	}
-	if token == "" && in.HasImage() && imageFileID == "" {
+	if token == "" && (in.HasImage() || len(in.Media) > 0) && imageFileID == "" {
 		return publication.Code("review_image_not_saved")
 	}
-	input, err := json.Marshal(in.ArticleInput)
-	if err != nil {
-		return err
-	}
-	sum := sha256.Sum256(input)
-	if hex.EncodeToString(sum[:]) != hash {
+	if in.Hash() != hash {
 		return publication.Code("publication_conflict")
 	}
 	return nil
 }
 
-const reviewQuery = `SELECT original_payload,payload,editor,token,state,revision,control_message_id,finished,image_file_id FROM reviews`
+const reviewQuery = `SELECT channel,message_thread_id,original_payload,payload,editor,token,state,revision,control_message_id,finished,image_file_id FROM reviews`
 
 type rowScanner interface{ Scan(...any) error }
 
 func scanReview(row rowScanner) (approval.Draft, error) {
 	var d approval.Draft
 	var raw string
-	err := row.Scan(&d.Original, &raw, &d.Editor, &d.Token, &d.State, &d.Revision, &d.MessageID, &d.Finished, &d.ImageFileID)
+	err := row.Scan(&d.ChatID, &d.MessageThreadID, &d.Original, &raw, &d.Editor, &d.Token, &d.State, &d.Revision, &d.MessageID, &d.Finished, &d.ImageFileID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, publication.Code("publication_not_found")
 	}
@@ -88,11 +88,17 @@ func (s *Store) CreateReview(ctx context.Context, in publication.ArticleRequest,
 	err = s.transaction(ctx, func(tx *sql.Tx) error {
 		existing, e := scanReview(tx.QueryRowContext(ctx, reviewQuery+" WHERE id=?", in.PublicationID))
 		if e == nil {
-			if existing.Original != string(payload) || existing.Editor != editor {
+			// Keep the full original JSON for audit. Retries compare every field
+			// in the post contract, including the original photo source.
+			var original publication.ArticleRequest
+			if err := json.Unmarshal([]byte(existing.Original), &original); err != nil {
+				return err
+			}
+			if original.PublicationID != in.PublicationID || original.Hash() != in.Hash() || existing.Editor != editor {
 				return publication.Code("publication_conflict")
 			}
 			d = existing
-			return nil
+			return s.check(d.ChatID, d.MessageThreadID)
 		}
 		if !errors.Is(e, publication.Code("publication_not_found")) {
 			return e
@@ -104,21 +110,24 @@ func (s *Store) CreateReview(ctx context.Context, in publication.ArticleRequest,
 		if digestExists {
 			return publication.Code("publication_conflict")
 		}
-		var hash, state string
-		e = tx.QueryRowContext(ctx, "SELECT sha,state FROM articles WHERE id=?", in.PublicationID).Scan(&hash, &state)
+		var hash, state, chat string
+		var thread int64
+		e = tx.QueryRowContext(ctx, "SELECT sha,state,channel,message_thread_id FROM articles WHERE id=?", in.PublicationID).Scan(&hash, &state, &chat, &thread)
 		if e == nil {
-			raw, _ := json.Marshal(in.ArticleInput)
-			sum := sha256.Sum256(raw)
-			if hash != hex.EncodeToString(sum[:]) {
+			if hash != in.Hash() {
 				return publication.Code("publication_conflict")
 			}
 			if state != "published" {
 				return publication.Code("unfinished_publication_requires_operator")
 			}
 			d = approval.Draft{Request: in, State: "existing"}
-			return nil
+			return s.check(chat, thread)
 		}
 		if !errors.Is(e, sql.ErrNoRows) {
+			return e
+		}
+		route, e := s.resolve(in.TargetChatID, in.MessageThreadID)
+		if e != nil {
 			return e
 		}
 		var pending int
@@ -128,11 +137,11 @@ func (s *Store) CreateReview(ctx context.Context, in publication.ArticleRequest,
 		if pending >= 25 {
 			return publication.Code("review_queue_full")
 		}
-		_, e = tx.ExecContext(ctx, `INSERT INTO reviews(id,original_payload,payload,editor,token,state,created) VALUES(?,?,?,?,?,'preparing',?)`, in.PublicationID, string(payload), string(payload), editor, token, now())
+		_, e = tx.ExecContext(ctx, `INSERT INTO reviews(id,original_payload,payload,editor,token,state,created,channel,message_thread_id) VALUES(?,?,?,?,?,'preparing',?,?,?)`, in.PublicationID, string(payload), string(payload), editor, token, now(), route.ChatID, route.MessageThreadID)
 		if e != nil {
 			return e
 		}
-		d = approval.Draft{Request: in, Original: string(payload), Editor: editor, Token: token, State: "preparing", Revision: 1}
+		d = approval.Draft{ChatID: route.ChatID, MessageThreadID: route.MessageThreadID, Request: in, Original: string(payload), Editor: editor, Token: token, State: "preparing", Revision: 1}
 		created = true
 		return event(ctx, tx, in.PublicationID, nil, "review_created")
 	})

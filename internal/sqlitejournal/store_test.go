@@ -93,6 +93,7 @@ func TestPersistedJournalCompatibility(t *testing.T) {
 	result := mustStatus(t, s, "legacy:sent", "published")
 	messageID := int64(42)
 	want := publication.Snapshot{
+		ChatID:          "-100123456",
 		PublicationID:   "legacy:sent",
 		PublicationDate: "2026-10-01",
 		Status:          publication.Published,
@@ -125,7 +126,7 @@ func TestAtomicClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer connection.Close()
-	other := &Store{db: connection}
+	other := &Store{db: connection, channel: s.channel}
 	var created atomic.Int32
 	var wg sync.WaitGroup
 	for i := range 20 {

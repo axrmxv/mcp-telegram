@@ -1,6 +1,7 @@
 package approval_test
 
 import (
+	"reflect"
 	"testing"
 
 	"mcp-telegram/internal/approval"
@@ -33,9 +34,9 @@ func TestModelSelectionPersistsAndUsesChosenRewriter(t *testing.T) {
 	if first.count() != 0 || second.count() != 1 {
 		t.Fatalf("provider calls = %d/%d", first.count(), second.count())
 	}
-	f.public.calls(t, 1, 0)
+	f.public.calls(t, 0)
 	current := f.draft(t, draft.Request.PublicationID)
-	if current.Request.ArticleInput != second.result || current.State != "pending" {
+	if !reflect.DeepEqual(current.Request.ArticleInput, second.result) || current.State != "pending" {
 		t.Fatal("selected model result not returned for approval")
 	}
 }
@@ -78,5 +79,5 @@ func TestRemovedModelFallsBackWithoutChangingDraft(t *testing.T) {
 	if r.count() != 1 {
 		t.Fatal("default model was not used after removal")
 	}
-	f.public.calls(t, 1, 0)
+	f.public.calls(t, 0)
 }

@@ -10,6 +10,9 @@ import (
 
 func (s *Store) Recover(ctx context.Context) error {
 	return s.transaction(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "UPDATE message_ops SET state='needs_review',revision=revision+1 WHERE state IN ('executing','sending_review')"); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, "UPDATE reviews SET state='delivery_unknown',control_message_id=0 WHERE state='preparing'"); err != nil {
 			return err
 		}
@@ -59,11 +62,16 @@ func (s *Store) Reconcile(ctx context.Context, pid string, number int, messageID
 func (s *Store) PrepareResume(ctx context.Context, pid string) error {
 	return s.transaction(ctx, func(tx *sql.Tx) error {
 		var active bool
-		err := tx.QueryRowContext(ctx, "SELECT active FROM publications WHERE id=?", pid).Scan(&active)
+		var chat string
+		var thread int64
+		err := tx.QueryRowContext(ctx, "SELECT active,channel,message_thread_id FROM publications WHERE id=?", pid).Scan(&active, &chat, &thread)
 		if errors.Is(err, sql.ErrNoRows) || active {
 			return publication.Code("publication_missing_or_active")
 		}
 		if err != nil {
+			return err
+		}
+		if err := s.check(chat, thread); err != nil {
 			return err
 		}
 		var unresolved int
